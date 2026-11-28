@@ -205,7 +205,7 @@ export class TransformingGlbRig {
         if ((mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
           const sm = mat as THREE.MeshStandardMaterial;
           const isFixedHardware =
-            /CamaroSS_(AlloyRim|TireRubber|BrakeRotor|ChevyCap|MirrorGlass|ChromeExhaust|DarkGrille|XenonHeadlight|RedTaillight)|MovieBee_Optics|MovieBee_Endo/i.test(
+            /CamaroSS_(AlloyRim|TireRubber|BrakeRotor|BremboCaliper|ChevyCap|MirrorGlass|ChromeExhaust|DarkGrille|XenonHeadlight|RedTaillight)|MovieBee_Optics|MovieBee_Endo/i.test(
               sm.name
             );
           sm.envMapIntensity = /TireRubber/i.test(sm.name)

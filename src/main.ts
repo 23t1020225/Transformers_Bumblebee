@@ -338,11 +338,16 @@ async function assignGlbToSlot(source: File | string, slot: ModelSlot, silent = 
 
 // Auto-load authentic single-file animated transforming Bumblebee first!
 async function autoLoadLocalModels() {
-  const hasUnifiedTransform = await probeModelUrl('/models/bumblebee_transform.glb');
+  const baseUrl = import.meta.env.BASE_URL;
+  const unifiedModelUrl = `${baseUrl}models/bumblebee_transform.glb`;
+  const camaroModelUrl = `${baseUrl}models/camaro.glb`;
+  const robotModelUrl = `${baseUrl}models/bumblebee.glb`;
+
+  const hasUnifiedTransform = await probeModelUrl(unifiedModelUrl);
   if (hasUnifiedTransform) {
     try {
       const maxAniso = renderer.capabilities.getMaxAnisotropy();
-      const loaded = await TransformingGlbRig.load('/models/bumblebee_transform.glb', maxAniso);
+      const loaded = await TransformingGlbRig.load(unifiedModelUrl, maxAniso);
       movieRig = loaded;
       movieRig.setLivery(currentLivery);
       movieRig.setAccentColor(LIVERIES[currentLivery].optic);
@@ -358,12 +363,12 @@ async function autoLoadLocalModels() {
 
   // Fallback to dual GLBs if unified transforming model is absent
   const [hasCar, hasBot] = await Promise.all([
-    probeModelUrl('/models/camaro.glb'),
-    probeModelUrl('/models/bumblebee.glb'),
+    probeModelUrl(camaroModelUrl),
+    probeModelUrl(robotModelUrl),
   ]);
   const tasks: Promise<void>[] = [];
-  if (hasCar) tasks.push(assignGlbToSlot('/models/camaro.glb', 'car', true));
-  if (hasBot) tasks.push(assignGlbToSlot('/models/bumblebee.glb', 'robot', true));
+  if (hasCar) tasks.push(assignGlbToSlot(camaroModelUrl, 'car', true));
+  if (hasBot) tasks.push(assignGlbToSlot(robotModelUrl, 'robot', true));
   await Promise.all(tasks);
   syncHud();
 }

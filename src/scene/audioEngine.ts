@@ -36,8 +36,9 @@ export class TransformersAudioEngine {
 
   constructor() {
     // Prefetch both tiny audio assets immediately (does NOT require user gesture!)
-    this.rawAudioBytesPromise = this.prefetchAudioBytes('/audio/transform_sfx.m4a');
-    this.rawCamaroBytesPromise = this.prefetchAudioBytes('/audio/camaro_v8_roar.ogg');
+    const baseUrl = import.meta.env.BASE_URL;
+    this.rawAudioBytesPromise = this.prefetchAudioBytes(`${baseUrl}audio/transform_sfx.m4a`);
+    this.rawCamaroBytesPromise = this.prefetchAudioBytes(`${baseUrl}audio/camaro_v8_roar.ogg`);
   }
 
   private async prefetchAudioBytes(url: string): Promise<ArrayBuffer | null> {

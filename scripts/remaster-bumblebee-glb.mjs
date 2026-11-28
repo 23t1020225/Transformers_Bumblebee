@@ -704,9 +704,10 @@ function extractCamaroWheel(camaroGltf, camaroBin) {
     { meshIdx: 23, offset: [-0.1, -0.021, 0.023], matRole: 'caliper' },
     { meshIdx: 24, offset: [0, 0, 0], matRole: 'cap' },
   ];
-  const shiftBeforeX = 0.129, scaleX = 0.785, scaleYZ = 0.522, shiftAfterX = 0.012;
+  // Full muscular Camaro SS diameter (0.382) & flush fender-arch offset so tires sit proud & clean!
+  const shiftBeforeX = 0.129, scaleX = 0.81, scaleYZ = 0.542, shiftAfterX = 0.036;
   const invSX = 1 / scaleX, invSYZ = 1 / scaleYZ;
-  return parts.map((part) => {
+  const extracted = parts.map((part) => {
     const prim = camaroGltf.meshes[part.meshIdx].primitives[0];
     const pAcc = readAccessorFlat(camaroGltf, camaroBin, prim.attributes.POSITION);
     const nAcc = readAccessorFlat(camaroGltf, camaroBin, prim.attributes.NORMAL);
@@ -725,6 +726,33 @@ function extractCamaroWheel(camaroGltf, camaroBin) {
     }
     return { ...part, pos, nrm, idx: new Uint32Array(iAcc.data) };
   });
+
+  // Add realistic matte-black brake dust-shield backing plate directly behind the rotor
+  // (blocks any folded internal chassis/calf geometry from peeking through the 5 open Camaro SS spokes!)
+  const segs = 32;
+  const shieldX = (0.048) * scaleX + shiftAfterX - 0.028; // tucked cleanly right behind the brake rotor
+  const shieldR = 0.148;
+  const sPos = [shieldX, 0, 0];
+  const sNrm = [1, 0, 0];
+  const sIdx = [];
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    sPos.push(shieldX, Math.cos(a) * shieldR, Math.sin(a) * shieldR);
+    sNrm.push(1, 0, 0);
+  }
+  for (let i = 0; i < segs; i++) {
+    sIdx.push(0, 1 + i, 1 + ((i + 1) % segs));
+  }
+  extracted.push({
+    meshIdx: -1,
+    offset: [0, 0, 0],
+    matRole: 'tire',
+    pos: new Float32Array(sPos),
+    nrm: new Float32Array(sNrm),
+    idx: new Uint32Array(sIdx),
+  });
+
+  return extracted;
 }
 
 /**
@@ -1240,25 +1268,32 @@ function main() {
   const camMatDefs = {
     rim: {
       name: 'CamaroSS_AlloyRim',
-      pbrMetallicRoughness: { baseColorFactor: [0.88, 0.9, 0.95, 1], metallicFactor: 0.94, roughnessFactor: 0.16 },
-      extensions: { KHR_materials_clearcoat: { clearcoatFactor: 0.7, clearcoatRoughnessFactor: 0.08 } },
+      doubleSided: true,
+      // Bright machined Camaro SS silver-aluminum alloy (NOT dark mirror chrome!) so all 5 spokes pop crisply in side view!
+      pbrMetallicRoughness: { baseColorFactor: [0.92, 0.94, 0.98, 1], metallicFactor: 0.44, roughnessFactor: 0.22 },
+      extensions: { KHR_materials_clearcoat: { clearcoatFactor: 0.8, clearcoatRoughnessFactor: 0.08 } },
     },
     tire: {
       name: 'CamaroSS_TireRubber',
-      pbrMetallicRoughness: { baseColorFactor: [0.052, 0.055, 0.062, 1], metallicFactor: 0.02, roughnessFactor: 0.84 },
+      doubleSided: true,
+      pbrMetallicRoughness: { baseColorFactor: [0.028, 0.03, 0.034, 1], metallicFactor: 0.0, roughnessFactor: 0.88 },
     },
     rotor: {
       name: 'CamaroSS_BrakeRotor',
-      pbrMetallicRoughness: { baseColorFactor: [0.72, 0.74, 0.78, 1], metallicFactor: 0.96, roughnessFactor: 0.24 },
+      doubleSided: true,
+      pbrMetallicRoughness: { baseColorFactor: [0.64, 0.67, 0.72, 1], metallicFactor: 0.78, roughnessFactor: 0.30 },
     },
     caliper: {
       name: 'CamaroSS_BremboCaliper',
-      pbrMetallicRoughness: { baseColorFactor: [1.0, 0.56, 0.025, 1], metallicFactor: 0.38, roughnessFactor: 0.14 },
+      doubleSided: true,
+      // Iconic Camaro SS Crimson Red Brembo brake caliper shining behind the 5 bright silver spokes!
+      pbrMetallicRoughness: { baseColorFactor: [0.92, 0.09, 0.05, 1], metallicFactor: 0.36, roughnessFactor: 0.20 },
       extensions: { KHR_materials_clearcoat: { clearcoatFactor: 1.0, clearcoatRoughnessFactor: 0.06 } },
     },
     cap: {
       name: 'CamaroSS_ChevyCap',
-      pbrMetallicRoughness: { baseColorFactor: [0.98, 0.74, 0.14, 1], metallicFactor: 0.88, roughnessFactor: 0.18 },
+      doubleSided: true,
+      pbrMetallicRoughness: { baseColorFactor: [0.98, 0.74, 0.14, 1], metallicFactor: 0.82, roughnessFactor: 0.18 },
     },
     mirrorPaint: {
       name: 'CamaroSS_MirrorPaint',
@@ -1383,14 +1418,15 @@ function main() {
       mode: 4,
     })),
   });
+  // Fine-tune exact flush arch placement & level ground contact per wheel bone!
   for (const wb of [
-    { nodeIdx: 21, name: 'HighPoly_Wheel_RL' },
-    { nodeIdx: 31, name: 'HighPoly_Wheel_RR' },
-    { nodeIdx: 98, name: 'HighPoly_Wheel_FL' },
-    { nodeIdx: 100, name: 'HighPoly_Wheel_FR' },
+    { nodeIdx: 21, name: 'HighPoly_Wheel_RL', pos: [0.022, 0.014, 0.012] },
+    { nodeIdx: 31, name: 'HighPoly_Wheel_RR', pos: [0.022, -0.014, 0.012] },
+    { nodeIdx: 98, name: 'HighPoly_Wheel_FL', pos: [0.006, -0.004, 0] },
+    { nodeIdx: 100, name: 'HighPoly_Wheel_FR', pos: [0.006, 0.004, 0] },
   ]) {
     const cni = gltf.nodes.length;
-    gltf.nodes.push({ name: wb.name, mesh: wheelMeshIdx });
+    gltf.nodes.push({ name: wb.name, mesh: wheelMeshIdx, translation: wb.pos });
     gltf.nodes[wb.nodeIdx].children = gltf.nodes[wb.nodeIdx].children || [];
     gltf.nodes[wb.nodeIdx].children.push(cni);
   }
