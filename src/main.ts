@@ -13,7 +13,6 @@ import {
   type LiveryId,
 } from './scene/materials';
 import { createHangarEnvironment } from './scene/environment';
-import { createTransformerRig } from './scene/transformerRig';
 import { TransformersAudioEngine } from './scene/audioEngine';
 import {
   loadGlbAsset,
@@ -47,6 +46,14 @@ const btnSound = document.getElementById('btn-sound') as HTMLButtonElement;
 const iconSoundOn = document.getElementById('icon-sound-on') as HTMLElement;
 const iconSoundOff = document.getElementById('icon-sound-off') as HTMLElement;
 const dropOverlay = document.getElementById('drop-overlay') as HTMLElement;
+const stageLoader = document.getElementById('stage-loader') as HTMLElement;
+const loaderRing = document.getElementById('loader-ring') as HTMLElement;
+const loaderTitle = document.getElementById('loader-title') as HTMLElement;
+const loaderStatus = document.getElementById('loader-status') as HTMLElement;
+const loaderBarTrack = document.getElementById('loader-bar-track') as HTMLElement;
+const loaderBarFill = document.getElementById('loader-bar-fill') as HTMLElement;
+const loaderPct = document.getElementById('loader-pct') as HTMLElement;
+const btnLoaderOpenGlb = document.getElementById('btn-loader-open-glb') as HTMLButtonElement;
 const toastEl = document.getElementById('toast') as HTMLElement;
 const camButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-cam]'));
 
@@ -127,15 +134,14 @@ const bloomPass = new UnrealBloomPass(
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
-// --- Scene Modules ---
+// --- Scene Modules (100% GLB-Driven — zero procedural demo vehicle) ---
 const audio = new TransformersAudioEngine();
 const materials = createTransformerMaterials('bumblebee');
 const hangar = createHangarEnvironment(scene);
-const rig = createTransformerRig(materials);
 const dualEngine = new DualGlbTransformerEngine(materials);
 let movieRig: TransformingGlbRig | null = null;
+let isInitialLoading = true;
 
-scene.add(rig.root);
 scene.add(dualEngine.root);
 
 // --- Application State ---
@@ -162,10 +168,46 @@ function isMovieRigActive(): boolean {
   return Boolean(movieRig) && !dualEngine.hasAnyAsset();
 }
 
+function hasAnyActiveGlb(): boolean {
+  return isMovieRigActive() || dualEngine.hasAnyAsset();
+}
+
+function updateStageLoader(progressPct?: number) {
+  if (hasAnyActiveGlb()) {
+    stageLoader.classList.add('is-ready');
+    return;
+  }
+
+  stageLoader.classList.remove('is-ready');
+  if (isInitialLoading) {
+    loaderRing.classList.remove('hidden');
+    loaderBarTrack.classList.remove('hidden');
+    loaderPct.classList.remove('hidden');
+    btnLoaderOpenGlb.classList.add('hidden');
+    loaderTitle.textContent = 'BUMBLEBEE B-127';
+    if (typeof progressPct === 'number') {
+      const clamped = Math.max(0, Math.min(100, Math.round(progressPct)));
+      loaderBarFill.style.width = `${Math.max(6, clamped)}%`;
+      loaderPct.textContent = `${clamped}%`;
+      loaderStatus.textContent =
+        clamped >= 100
+          ? 'Đang giải mã & dựng khung xương 86 khớp...'
+          : 'Đang nạp mô hình 3D (.GLB)...';
+    }
+  } else {
+    loaderRing.classList.add('hidden');
+    loaderBarTrack.classList.add('hidden');
+    loaderPct.classList.add('hidden');
+    btnLoaderOpenGlb.classList.remove('hidden');
+    loaderTitle.textContent = 'CHƯA CÓ MÔ HÌNH .GLB';
+    loaderStatus.textContent = 'Chọn hoặc kéo thả file .GLB / .GLTF vào màn hình để hiển thị 3D';
+  }
+}
+
 function supportsBlaster(): boolean {
   if (isMovieRigActive()) return true;
   if (dualEngine.isSingleAnimatedMode()) return false;
-  return !dualEngine.getAsset('robot') || dualEngine.hasRiggedRobotBones();
+  return dualEngine.hasRiggedRobotBones();
 }
 
 function canFireBlasterNow(): boolean {
@@ -240,14 +282,14 @@ function syncDualGlbDrawer() {
   cardCar.classList.toggle('loaded', Boolean(car));
   nameCar.textContent = car
     ? `${car.fileName} (${car.parts.length} phần)`
-    : 'Đang dùng xe demo dựng sẵn';
+    : 'Chưa nạp file Xe .GLB';
   btnRotCar.disabled = !car;
   btnClearCar.classList.toggle('hidden', !car);
 
   cardRobot.classList.toggle('loaded', Boolean(bot));
   nameRobot.textContent = bot
     ? `${bot.fileName} (${bot.parts.length} phần)`
-    : 'Đang dùng robot demo dựng sẵn';
+    : 'Chưa nạp file Robot .GLB';
   btnRotRobot.disabled = !bot;
   btnClearRobot.classList.toggle('hidden', !bot);
 
@@ -267,10 +309,14 @@ function syncDualGlbDrawer() {
     modeTagEl.textContent = 'Hybrid GLB';
     modeTagEl.classList.add('dual-active');
     unitNameEl.textContent = 'B-127 Hybrid';
-  } else {
-    modeTagEl.textContent = 'Demo 3D';
+  } else if (isInitialLoading) {
+    modeTagEl.textContent = 'Đang nạp';
     modeTagEl.classList.remove('dual-active');
-    unitNameEl.textContent = 'B-127 Voltbee';
+    unitNameEl.textContent = 'Bumblebee B-127';
+  } else {
+    modeTagEl.textContent = 'Chờ .GLB';
+    modeTagEl.classList.remove('dual-active');
+    unitNameEl.textContent = 'Transformers 3D';
   }
 }
 
@@ -286,16 +332,21 @@ function syncHud() {
   unitBadge.classList.toggle('robot-active', transformT > 0.5);
 
   const movieActive = isMovieRigActive();
+  const hasModel = hasAnyActiveGlb();
+  btnTransform.disabled = !hasModel;
+  slider.disabled = !hasModel;
+
   if (movieActive && movieRig) {
     phaseReadoutEl.textContent = movieRig.getPhaseLabel(transformT);
   } else if (dualEngine.hasAnyAsset()) {
     phaseReadoutEl.textContent = dualEngine.getPhaseLabel(transformT);
+  } else if (isInitialLoading) {
+    phaseReadoutEl.textContent = 'Đang nạp mô hình 3D .GLB...';
   } else {
-    phaseReadoutEl.textContent = rig.getPhaseLabel(transformT);
+    phaseReadoutEl.textContent = 'Chọn hoặc kéo thả file .GLB / .GLTF để bắt đầu';
   }
 
-  const supportsMask =
-    movieActive || (!dualEngine.getAsset('robot') && !dualEngine.isSingleAnimatedMode());
+  const supportsMask = movieActive;
   const canBlaster = supportsBlaster();
 
   btnMask.classList.toggle('active', battleMask && supportsMask);
@@ -304,10 +355,12 @@ function syncHud() {
   btnBlaster.setAttribute('aria-pressed', String(blasterMode && canBlaster));
   btnFire.classList.toggle('hidden', !canFireBlasterNow());
 
+  updateStageLoader();
   syncDualGlbDrawer();
 }
 
 function startTransform(toRobot: boolean) {
+  if (!hasAnyActiveGlb()) return;
   animStartT = transformT;
   animTargetT = toRobot ? 1 : 0;
   animElapsed = 0;
@@ -400,43 +453,50 @@ async function assignGlbToSlot(source: GlbSource, slot: ModelSlot, isAutoLoad = 
   }
 }
 
-// Auto-load authentic single-file animated transforming Bumblebee first!
+// Auto-load authentic single-file animated transforming Bumblebee directly (uses <link rel="preload"> with live progress!)
 async function autoLoadLocalModels() {
   const baseUrl = import.meta.env.BASE_URL;
   const unifiedModelUrl = `${baseUrl}models/bumblebee_transform.glb`;
   const camaroModelUrl = `${baseUrl}models/camaro.glb`;
   const robotModelUrl = `${baseUrl}models/bumblebee.glb`;
 
-  const hasUnifiedTransform = await probeModelUrl(unifiedModelUrl);
-  if (hasUnifiedTransform) {
-    try {
-      const maxAniso = renderer.capabilities.getMaxAnisotropy();
-      const loaded = await TransformingGlbRig.load(unifiedModelUrl, maxAniso);
-      movieRig = loaded;
-      movieRig.setLivery(currentLivery);
-      movieRig.setAccentColor(LIVERIES[currentLivery].optic);
-      movieRig.setScanMode(scanMode);
-      scene.add(movieRig.root);
-      syncHud();
-      if (isMovieRigActive()) {
-        showToast('Đã nạp Bumblebee biến hình chuẩn phim (1 khung xương 86 khớp cơ khí)!');
-      }
-      return;
-    } catch (err) {
-      console.error('Failed to load unified transforming GLB:', err);
+  isInitialLoading = true;
+  updateStageLoader(0);
+
+  try {
+    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    const loaded = await TransformingGlbRig.load(unifiedModelUrl, maxAniso, (pct) => {
+      updateStageLoader(pct);
+    });
+    movieRig = loaded;
+    movieRig.setLivery(currentLivery);
+    movieRig.setAccentColor(LIVERIES[currentLivery].optic);
+    movieRig.setScanMode(scanMode);
+    scene.add(movieRig.root);
+    isInitialLoading = false;
+    syncHud();
+    if (isMovieRigActive()) {
+      showToast('Đã nạp Bumblebee biến hình chuẩn phim (1 khung xương 86 khớp cơ khí)!');
     }
+    return;
+  } catch (err) {
+    console.warn('Unified transforming GLB unavailable, checking fallback dual GLBs:', err);
   }
 
   // Fallback to dual GLBs if unified transforming model is absent (each slot independently yields to user actions)
-  const [hasCar, hasBot] = await Promise.all([
-    slotUserControlled.car ? Promise.resolve(false) : probeModelUrl(camaroModelUrl),
-    slotUserControlled.robot ? Promise.resolve(false) : probeModelUrl(robotModelUrl),
-  ]);
-  const tasks: Promise<void>[] = [];
-  if (hasCar && !slotUserControlled.car) tasks.push(assignGlbToSlot(camaroModelUrl, 'car', true));
-  if (hasBot && !slotUserControlled.robot) tasks.push(assignGlbToSlot(robotModelUrl, 'robot', true));
-  await Promise.all(tasks);
-  syncHud();
+  try {
+    const [hasCar, hasBot] = await Promise.all([
+      slotUserControlled.car ? Promise.resolve(false) : probeModelUrl(camaroModelUrl),
+      slotUserControlled.robot ? Promise.resolve(false) : probeModelUrl(robotModelUrl),
+    ]);
+    const tasks: Promise<void>[] = [];
+    if (hasCar && !slotUserControlled.car) tasks.push(assignGlbToSlot(camaroModelUrl, 'car', true));
+    if (hasBot && !slotUserControlled.robot) tasks.push(assignGlbToSlot(robotModelUrl, 'robot', true));
+    await Promise.all(tasks);
+  } finally {
+    isInitialLoading = false;
+    syncHud();
+  }
 }
 
 // --- Event Listeners ---
@@ -460,6 +520,11 @@ btnGlbDrawer.addEventListener('click', () => {
 btnCloseDrawer.addEventListener('click', () => {
   audio.playUiClick();
   setDrawerOpen(false);
+});
+
+btnLoaderOpenGlb.addEventListener('click', () => {
+  audio.playUiClick();
+  setDrawerOpen(true);
 });
 
 function makeGlbSourceFromEntries(
@@ -555,8 +620,7 @@ sliderExposure.addEventListener('input', () => {
 });
 
 btnMask.addEventListener('click', () => {
-  const movieActive = isMovieRigActive();
-  if (!movieActive && (dualEngine.getAsset('robot') || dualEngine.isSingleAnimatedMode())) {
+  if (!isMovieRigActive()) {
     showToast('Mặt nạ chiến đấu hỗ trợ cho Bumblebee chuẩn phim mặc định');
     return;
   }
@@ -571,15 +635,15 @@ btnMask.addEventListener('click', () => {
 });
 
 function triggerBlasterShot() {
-  audio.playBlasterFire();
-  let origin = new THREE.Vector3(0.85, 2.75, 1.35);
+  let origin: THREE.Vector3;
   if (isMovieRigActive() && movieRig) {
     origin = movieRig.fireBlaster();
   } else if (dualEngine.hasRiggedRobotBones()) {
     origin = dualEngine.fireBlaster();
   } else {
-    rig.fireBlaster();
+    return;
   }
+  audio.playBlasterFire();
   cameraShake = Math.max(cameraShake, 0.24);
   hangar.triggerImpactFlash(0.95);
   hangar.emitSparks(origin, 30, 4.8);
@@ -808,7 +872,6 @@ function animate() {
   dualEngine.root.visible = !movieActive && dualEngine.hasAnyAsset();
 
   if (movieActive && movieRig) {
-    rig.root.visible = false;
     movieRig.update({
       t: transformT,
       dt,
@@ -836,61 +899,23 @@ function animate() {
       movieRig.wrapper.rotation.z = 0;
       movieRig.wrapper.position.y = 0;
     }
-  } else {
-    const hasCarGlb = Boolean(dualEngine.getAsset('car'));
-    const hasBotGlb = Boolean(dualEngine.getAsset('robot'));
-    const singleAnim = dualEngine.isSingleAnimatedMode();
-
-    if (singleAnim || (hasCarGlb && hasBotGlb)) {
-      rig.root.visible = false;
-    } else if (hasCarGlb && !hasBotGlb) {
-      rig.root.visible = transformT > 0.36;
-    } else if (!hasCarGlb && hasBotGlb) {
-      rig.root.visible = transformT < 0.58;
-    } else {
-      rig.root.visible = true;
-    }
-
-    if (rig.root.visible) {
-      rig.update({
-        t: transformT,
-        elapsed,
-        dt,
-        battleMask,
-        blasterMode,
-        onFootImpact: (pos) => {
-          if (!hasBotGlb) {
-            cameraShake = Math.max(cameraShake, 0.28);
-            hangar.emitSparks(pos, 48, 4.4);
-            hangar.triggerImpactFlash(1.1);
-          }
-        },
-        onSparkEvent: (pos, count) => {
-          if (!dualEngine.hasAnyAsset()) {
-            hangar.emitSparks(pos, count ?? 22, 3.0);
-          }
-        },
-      });
-    }
-
-    if (dualEngine.hasAnyAsset()) {
-      dualEngine.update({
-        t: transformT,
-        dt,
-        elapsed,
-        kineticExplode,
-        blasterMode,
-        onFootImpact: (pos) => {
-          cameraShake = Math.max(cameraShake, 0.3);
-          hangar.emitSparks(pos, 56, 4.8);
-          hangar.triggerImpactFlash(1.2);
-        },
-        onSparkBurst: (pos, count, spread) => {
-          hangar.emitSparks(pos, count ?? 36, spread ?? 4.2);
-          hangar.triggerImpactFlash(0.8);
-        },
-      });
-    }
+  } else if (dualEngine.hasAnyAsset()) {
+    dualEngine.update({
+      t: transformT,
+      dt,
+      elapsed,
+      kineticExplode,
+      blasterMode,
+      onFootImpact: (pos) => {
+        cameraShake = Math.max(cameraShake, 0.3);
+        hangar.emitSparks(pos, 56, 4.8);
+        hangar.triggerImpactFlash(1.2);
+      },
+      onSparkBurst: (pos, count, spread) => {
+        hangar.emitSparks(pos, count ?? 36, spread ?? 4.2);
+        hangar.triggerImpactFlash(0.8);
+      },
+    });
   }
 
   hangar.update(dt, elapsed, transformT, materials.getCurrentLivery().optic);

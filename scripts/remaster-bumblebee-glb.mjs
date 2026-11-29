@@ -119,6 +119,38 @@ function encodePngRgb(width, height, rgb) {
   ]);
 }
 
+function encodePngRgba(width, height, rgba) {
+  const stride = width * 4;
+  const raw = Buffer.alloc(height * (stride + 1));
+  for (let y = 0; y < height; y++) {
+    const dstRow = y * (stride + 1);
+    const srcRow = y * stride;
+    raw[dstRow] = 1;
+    for (let x = 0; x < stride; x++) {
+      const left = x >= 4 ? rgba[srcRow + x - 4] : 0;
+      raw[dstRow + 1 + x] = (rgba[srcRow + x] - left) & 0xff;
+    }
+  }
+  const compressed = zlib.deflateSync(raw, { level: 6 });
+  function makeChunk(type, data) {
+    const buf = Buffer.alloc(12 + data.length);
+    buf.writeUInt32BE(data.length, 0);
+    buf.write(type, 4, 4, 'ascii');
+    data.copy(buf, 8);
+    buf.writeUInt32BE(crc32(buf.subarray(4, 8 + data.length)), 8 + data.length);
+    return buf;
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; ihdr[9] = 6;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    makeChunk('IHDR', ihdr),
+    makeChunk('IDAT', compressed),
+    makeChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
 // ============================================================================
 // 2. GLB PARSER, ACCESSOR & ANIMATION HELPERS
 // ============================================================================
@@ -740,6 +772,148 @@ function buildBee1KPbrSet(srcImg, isMostlyEndo = false) {
     ormPng: encodePngRgb(W, H, ormRgb),
     normalPng: encodePngRgb(W, H, nrmRgb),
     clearcoatPng: encodePngRgb(W, H, ccRgb),
+  };
+}
+
+// High-res 512x512 Movie 2007 Bumblebee Mechanical Camera-Lens Optics
+// Faithful to bumblebee.glb's round electric-blue glowing iris (`Eyes_1`) with
+// aspect-compensated circular bezel, radial Cybertronian shutter blades, expressive
+// pupil collar, upper-brow shading, convex glass catchlight, and crisp alpha mask
+// so the underlying rectangular card corners never show!
+function generateMovieBeeOpticsPbr() {
+  const W = 512, H = 512;
+  const baseRgba = new Uint8Array(W * H * 4);
+  const emRgb = new Uint8Array(W * H * 3);
+  const smoothstep = (e0, e1, x) => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+
+  for (let y = 0; y < H; y++) {
+    const v = (y + 0.5) / H; // 0 = top of eye (under brow), 1 = bottom
+    for (let x = 0; x < W; x++) {
+      const u = (x + 0.5) / W;
+      // Eye quads in bumblebee.glb are ~1.38:1 (wider than tall); compensate so lens is a true circle!
+      const dx = (u - 0.5) * 1.38;
+      const dy = (v - 0.5) * 1.0;
+      const r = Math.hypot(dx, dy);
+      const ang = Math.atan2(dy, dx);
+
+      const pi = y * W + x;
+      const o4 = pi * 4;
+      const o3 = pi * 3;
+
+      // Crisp circular silhouette mask (r <= 0.485); hides rectangular quad corners cleanly!
+      const alpha = Math.round((1 - smoothstep(0.478, 0.490, r)) * 255);
+      if (alpha === 0) {
+        baseRgba[o4] = 8; baseRgba[o4 + 1] = 12; baseRgba[o4 + 2] = 18; baseRgba[o4 + 3] = 0;
+        emRgb[o3] = 0; emRgb[o3 + 1] = 0; emRgb[o3 + 2] = 0;
+        continue;
+      }
+
+      // Gentle upper-eyelid / brow shadow over top arc so optics feel deeply set & expressive
+      const browShade = 1.0 - 0.36 * smoothstep(-0.08, -0.44, dy);
+
+      let br = 12, bg = 16, bb = 24;
+      let er = 0, eg = 0, eb = 0;
+
+      if (r >= 0.415) {
+        // 1. Dark machined titanium/gunmetal outer camera-lens housing bezel
+        const notch = 0.5 + 0.5 * Math.cos(ang * 16);
+        const groove = 0.5 + 0.5 * Math.cos((r - 0.415) * 190);
+        const metal = (18 + notch * 10 + groove * 8) * browShade;
+        br = metal * 0.85;
+        bg = metal * 0.96;
+        bb = metal * 1.18;
+      } else if (r >= 0.378) {
+        // 2. Deep sapphire-cobalt outer containment ring with 24 micro optical ticks
+        const t = (r - 0.378) / (0.415 - 0.378);
+        const tick = 0.78 + 0.22 * Math.cos(ang * 24);
+        const ringGlow = (1 - t * 0.65) * tick * browShade;
+        br = 8 + 14 * ringGlow;
+        bg = 38 + 58 * ringGlow;
+        bb = 96 + 110 * ringGlow;
+        er = 4 * ringGlow;
+        eg = 42 * ringGlow;
+        eb = 115 * ringGlow;
+      } else if (r >= 0.168) {
+        // 3. Signature Movie 2007 Bumblebee Electric-Blue Mechanical Iris (from bumblebee.glb Eyes_1)
+        const t = (r - 0.168) / (0.378 - 0.168); // 0 = inner bright cyan, 1 = outer deep blue
+        // Radial Cybertronian iris blades (24 fine striations + 8 primary aperture segments)
+        const fineStriations = 0.88 + 0.12 * Math.cos(ang * 24 + r * 6);
+        const primaryPetals = 0.90 + 0.10 * Math.cos(ang * 8);
+        // Two fine concentric mechanical shutter tracks inside the iris
+        const darkTrackOuter = 1.0 - 0.34 * Math.exp(-Math.pow((r - 0.322) / 0.0085, 2));
+        const brightRingMid = 1.0 + 0.16 * Math.exp(-Math.pow((r - 0.242) / 0.009, 2));
+        const innerFlare = Math.exp(-Math.pow((r - 0.182) / 0.032, 2)) * 0.24;
+        const pattern = fineStriations * primaryPetals * darkTrackOuter * brightRingMid;
+
+        // Smooth vibrant cerulean-to-cyan gradient (saturated, NEVER washed-out flat white!)
+        const cR = (105 * (1 - t) + 10 * t) * pattern + innerFlare * 110;
+        const cG = (242 * (1 - t) + 128 * t) * pattern + innerFlare * 40;
+        const cB = (255 * (1 - t) + 245 * t) * pattern;
+
+        br = cR * browShade;
+        bg = cG * browShade;
+        bb = cB * browShade;
+
+        // Balanced emissive so iris keeps crisp blue/cyan color detail below bloom blowout!
+        const emScale = (0.78 - t * 0.30) * browShade;
+        er = cR * emScale * 0.72;
+        eg = cG * emScale * 0.94;
+        eb = cB * emScale * 1.02;
+      } else if (r >= 0.108) {
+        // 4. Precision dark-sapphire aperture shutter collar (expressive pupil ring!)
+        const hexMod = 0.5 + 0.5 * Math.cos(ang * 6);
+        const rimInner = Math.exp(-Math.pow((r - 0.112) / 0.008, 2));
+        const rimOuter = Math.exp(-Math.pow((r - 0.164) / 0.008, 2));
+        const rim = Math.max(rimInner * 0.95, rimOuter * 0.65);
+
+        br = (8 + hexMod * 6 + rim * 70) * browShade;
+        bg = (30 + hexMod * 12 + rim * 195) * browShade;
+        bb = (68 + hexMod * 18 + rim * 230) * browShade;
+        er = (4 + rim * 55) * browShade;
+        eg = (28 + rim * 165) * browShade;
+        eb = (74 + rim * 205) * browShade;
+      } else {
+        // 5. Focused glowing optic center core (matches bright luminous heart of bee_eye_tex.png!)
+        const t = r / 0.108;
+        const coreWhite = Math.exp(-Math.pow(r / 0.056, 2));
+        br = 68 + 182 * coreWhite;
+        bg = 218 + 37 * coreWhite;
+        bb = 255;
+        // Softly peaks right at the pinpoint center for a delicate, realistic optic sparkle
+        const emBoost = 0.72 + 0.28 * (1 - t);
+        er = (48 + 175 * coreWhite) * emBoost;
+        eg = (198 + 54 * coreWhite) * emBoost;
+        eb = 255 * emBoost;
+      }
+
+      // 6. Subtle curved glass specular catchlight (upper-left + tiny lower-right bounce)
+      const glintA = Math.exp(-Math.pow((dx + 0.13) / 0.052, 2) - Math.pow((dy + 0.14) / 0.038, 2)) * 0.55;
+      const glintB = Math.exp(-Math.pow((dx - 0.17) / 0.032, 2) - Math.pow((dy - 0.16) / 0.026, 2)) * 0.24;
+      const glint = (glintA + glintB) * (1 - smoothstep(0.36, 0.42, r));
+      br += glint * 220;
+      bg += glint * 245;
+      bb += glint * 255;
+      er += glint * 140;
+      eg += glint * 185;
+      eb += glint * 210;
+
+      baseRgba[o4] = Math.round(clamp(br, 0, 255));
+      baseRgba[o4 + 1] = Math.round(clamp(bg, 0, 255));
+      baseRgba[o4 + 2] = Math.round(clamp(bb, 0, 255));
+      baseRgba[o4 + 3] = alpha;
+
+      emRgb[o3] = Math.round(clamp(er, 0, 255));
+      emRgb[o3 + 1] = Math.round(clamp(eg, 0, 255));
+      emRgb[o3 + 2] = Math.round(clamp(eb, 0, 255));
+    }
+  }
+
+  return {
+    basePng: encodePngRgba(W, H, baseRgba),
+    emissivePng: encodePngRgb(W, H, emRgb),
   };
 }
 
@@ -1389,7 +1563,10 @@ function buildRetargetedMovieBumblebeeMeshes(beeGltf, beeBin, tfGltf, tfBin) {
 
           outPos.push(accP.x, accP.y, accP.z);
           outNrm.push(accN.x, accN.y, accN.z);
-          outUv.push(uvAcc.data[vi * 2], uvAcc.data[vi * 2 + 1]);
+          const rawU = uvAcc.data[vi * 2];
+          const rawV = uvAcc.data[vi * 2 + 1];
+          // Eye quads in bumblebee.glb store V in [1..2] (2=top, 1=bottom); normalize cleanly to [0..1] (0=top, 1=bottom)
+          outUv.push(rawU, beeMeshIdx === 3 ? clamp(2.0 - rawV, 0, 1) : rawV);
           outJnt.push(tj[0], tj[1], tj[2], tj[3]);
           outWgt.push(tw[0], tw[1], tw[2], tw[3]);
           vMap.set(vi, nv);
@@ -1929,12 +2106,26 @@ function main() {
     addBeeMat('MovieBee_Endo_Remastered', beeEndoPbr, 1.05),
     addBeeMat('MovieBee_Legs_Remastered', beeLegsPbr, 0.9),
     (() => {
+      const opticPbr = generateMovieBeeOpticsPbr();
+      const optBaseT = addPngTex(opticPbr.basePng, 'MovieBee_Optics_Base');
+      const optEmT = addPngTex(opticPbr.emissivePng, 'MovieBee_Optics_Emissive');
       const idx = gltf.materials.length;
       gltf.materials.push({
         name: 'MovieBee_Optics_CyanGlow',
-        pbrMetallicRoughness: { baseColorFactor: [0.35, 0.95, 1.0, 1], metallicFactor: 0.1, roughnessFactor: 0.08 },
-        emissiveFactor: [0.35, 0.94, 1.0],
-        extensions: { KHR_materials_emissive_strength: { emissiveStrength: 4.2 } },
+        doubleSided: true,
+        alphaMode: 'MASK',
+        alphaCutoff: 0.5,
+        pbrMetallicRoughness: {
+          baseColorTexture: { index: optBaseT },
+          metallicFactor: 0.22,
+          roughnessFactor: 0.08,
+        },
+        emissiveTexture: { index: optEmT },
+        emissiveFactor: [1.0, 1.0, 1.0],
+        extensions: {
+          KHR_materials_clearcoat: { clearcoatFactor: 1.0, clearcoatRoughnessFactor: 0.03 },
+          KHR_materials_emissive_strength: { emissiveStrength: 1.95 },
+        },
       });
       return idx;
     })(),

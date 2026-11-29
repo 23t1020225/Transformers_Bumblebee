@@ -10,6 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=Chakra+Petch:wght@600;700&display=swap"
       rel="stylesheet"
     />
+    <link rel="preload" as="fetch" href="models/bumblebee_transform.glb" crossorigin="anonymous" />
   </head>
   <body>
     <div id="app">
@@ -20,10 +21,10 @@
         <div class="unit-badge">
           <div class="unit-title-row">
             <span class="status-dot" id="status-dot"></span>
-            <h1 class="unit-name" id="unit-name">B-127 Voltbee</h1>
-            <span class="mode-tag" id="mode-tag">Demo 3D</span>
+            <h1 class="unit-name" id="unit-name">Bumblebee B-127</h1>
+            <span class="mode-tag" id="mode-tag">Đang nạp</span>
           </div>
-          <p class="phase-readout" id="phase-readout">Chế độ Xe · Chevrolet Camaro Concept</p>
+          <p class="phase-readout" id="phase-readout">Đang nạp mô hình 3D .GLB...</p>
         </div>
       </header>
 
@@ -75,7 +76,7 @@
         <div class="slot-card" id="card-car">
           <div class="slot-info">
             <span class="slot-pill car">0% · Xe</span>
-            <span class="slot-filename" id="name-car">Đang dùng xe demo dựng sẵn</span>
+            <span class="slot-filename" id="name-car">Chưa nạp file Xe .GLB</span>
           </div>
           <div class="slot-actions">
             <label class="slot-btn primary">
@@ -91,7 +92,7 @@
         <div class="slot-card" id="card-robot">
           <div class="slot-info">
             <span class="slot-pill robot">100% · Robot</span>
-            <span class="slot-filename" id="name-robot">Đang dùng robot demo dựng sẵn</span>
+            <span class="slot-filename" id="name-robot">Chưa nạp file Robot .GLB</span>
           </div>
           <div class="slot-actions">
             <label class="slot-btn primary">
@@ -198,6 +199,22 @@
           Kéo chuột xoay 360° · Cuộn để zoom · Kéo thả trực tiếp <code>camaro.glb</code> hoặc <code>bumblebee.glb</code> vào màn hình
         </p>
       </section>
+
+      <!-- Studio GLB Preloader / Empty-Stage Prompt -->
+      <div id="stage-loader" class="stage-loader" role="status" aria-live="polite">
+        <div class="loader-card">
+          <div class="loader-ring" id="loader-ring" aria-hidden="true"></div>
+          <p class="loader-title" id="loader-title">BUMBLEBEE B-127</p>
+          <p class="loader-status" id="loader-status">Đang nạp mô hình 3D (.GLB)...</p>
+          <div class="loader-bar-track" id="loader-bar-track">
+            <div class="loader-bar-fill" id="loader-bar-fill"></div>
+          </div>
+          <span class="loader-pct" id="loader-pct">0%</span>
+          <button id="btn-loader-open-glb" class="slot-btn primary loader-action hidden" type="button">
+            Chọn file .GLB / .GLTF
+          </button>
+        </div>
+      </div>
 
       <!-- Drag & Drop GLB Overlay -->
       <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">

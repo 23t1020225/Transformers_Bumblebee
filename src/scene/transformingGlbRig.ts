@@ -133,6 +133,16 @@ export class TransformingGlbRig {
   private prevT = 0;
   private yawQuarterTurns = 0;
 
+  // Saved pure-animation snapshots for bones modified procedurally (mask & blaster stance)
+  // so Three.js PropertyMixer's constant-track cache (quantized/Meshopt GLBs) never accumulates!
+  private readonly proceduralBoneSnapshots: Array<{
+    bone: THREE.Object3D;
+    pos: THREE.Vector3;
+    quat: THREE.Quaternion;
+    scale: THREE.Vector3;
+  }> = [];
+  private proceduralBonesDirty = false;
+
   // Reusable scratch math objects (zero per-frame GC churn)
   private readonly tmpV1 = new THREE.Vector3();
   private readonly tmpV2 = new THREE.Vector3();
@@ -292,6 +302,40 @@ export class TransformingGlbRig {
       this.gunBasePos.copy(this.gunBone.position);
     }
 
+    const trackedBones = [
+      this.spineBone,
+      this.spine1Bone,
+      this.neckBone,
+      this.headBone,
+      this.maskBone,
+      this.lClavicle,
+      this.lUpperArm,
+      this.lForearm,
+      this.rClavicle,
+      this.rUpperArm,
+      this.rForearm,
+      this.rHandBone,
+      this.rHandAuxBone,
+      this.gunBone,
+      this.lThigh,
+      this.lCalf,
+      this.lFoot,
+      this.rThigh,
+      this.rCalf,
+      this.rFoot,
+    ];
+    const seenBones = new Set<THREE.Object3D>();
+    for (const bone of trackedBones) {
+      if (!bone || seenBones.has(bone)) continue;
+      seenBones.add(bone);
+      this.proceduralBoneSnapshots.push({
+        bone,
+        pos: bone.position.clone(),
+        quat: bone.quaternion.clone(),
+        scale: bone.scale.clone(),
+      });
+    }
+
     // 3. Setup AnimationMixer & bind clips (`vehicle_idle01`, `transform_v`, `idle01`)
     this.mixer = new THREE.AnimationMixer(this.rawScene);
 
@@ -419,12 +463,21 @@ export class TransformingGlbRig {
     this.applyAnimationWeights(0, 0);
   }
 
-  public static async load(urlOrFile: string | File, maxAnisotropy = 8): Promise<TransformingGlbRig> {
+  public static async load(
+    urlOrFile: string | File,
+    maxAnisotropy = 8,
+    onProgress?: (percent: number) => void
+  ): Promise<TransformingGlbRig> {
     const isFile = typeof urlOrFile !== 'string';
     const fileName = isFile ? urlOrFile.name : urlOrFile.split('/').pop() || 'bumblebee_transform.glb';
     const url = isFile ? URL.createObjectURL(urlOrFile) : urlOrFile;
     try {
-      const gltf = await sharedLoader.loadAsync(url);
+      const gltf = await sharedLoader.loadAsync(url, (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress?.(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      });
+      onProgress?.(100);
       return new TransformingGlbRig(fileName, gltf.scene, gltf.animations || [], maxAnisotropy);
     } finally {
       if (isFile) URL.revokeObjectURL(url);
@@ -517,8 +570,10 @@ export class TransformingGlbRig {
     for (const m of this.tfUnderbodyTuckedMeshes) m.visible = false;
     for (const m of this.tfInternalLimbsMeshes) m.visible = true;
     this.applyAnimationWeights(0, 0);
+    const savedGunScale = this.gunBone ? this.gunBone.scale.clone() : null;
     if (this.gunBone) this.gunBone.scale.setScalar(0.0005);
     const carBox = this.computeSkinnedWorldBox();
+    if (this.gunBone && savedGunScale) this.gunBone.scale.copy(savedGunScale);
     const carCenter = new THREE.Vector3();
     carBox.getCenter(carCenter);
     this.carOffset.set(-carCenter.x, -carBox.min.y, -carCenter.z);
@@ -537,6 +592,24 @@ export class TransformingGlbRig {
     for (const m of this.movieBeeHeroBodyMeshes) m.visible = false;
     for (const m of this.tfUnderbodyTuckedMeshes) m.visible = false;
     for (const m of this.tfInternalLimbsMeshes) m.visible = true;
+  }
+
+  private snapshotProceduralBones() {
+    for (const s of this.proceduralBoneSnapshots) {
+      s.pos.copy(s.bone.position);
+      s.quat.copy(s.bone.quaternion);
+      s.scale.copy(s.bone.scale);
+    }
+  }
+
+  private restoreProceduralBones() {
+    if (!this.proceduralBonesDirty) return;
+    for (const s of this.proceduralBoneSnapshots) {
+      s.bone.position.copy(s.pos);
+      s.bone.quaternion.copy(s.quat);
+      s.bone.scale.copy(s.scale);
+    }
+    this.proceduralBonesDirty = false;
   }
 
   private applyAnimationWeights(t: number, dt: number) {
@@ -727,8 +800,15 @@ export class TransformingGlbRig {
   public update(opts: TransformingGlbUpdateOptions) {
     const { t, dt, elapsed, battleMask, blasterMode, sparksEnabled, onFootImpact, onSparkBurst } = opts;
 
+    // 0. Restore pure animation-evaluated transforms before mixer.update(dt) so Three.js
+    //    PropertyMixer's constant-track cache never accumulates procedural bone edits!
+    this.restoreProceduralBones();
+
     // 1. Evaluate real 86-bone artist-keyframed animation (`vehicle_idle01` / `transform_v` / `idle01`)
     this.applyAnimationWeights(t, dt);
+
+    // Capture fresh pure animation transforms before applying procedural mask & blaster overrides
+    this.snapshotProceduralBones();
 
     // 1b. Seamlessly reveal folded underbody pieces once car begins unfolding (t > 0.04) so 0% Camaro side
     // rocker sill is 100% razor-flat & spotless, then swap internal limb layer -> full 23.6k-tri Movie 2007
@@ -928,6 +1008,8 @@ export class TransformingGlbRig {
       this.muzzleFlashMesh.visible = false;
       this.muzzleLight.intensity = 0;
     }
+
+    this.proceduralBonesDirty = true;
 
     // 6. Advance fired plasma energy bolt & dual shockwave rings
     if (this.boltLife > 0) {
