@@ -106,21 +106,21 @@ function getPortraitFactor(): number {
 
 const initialPortrait = getPortraitFactor();
 const camera = new THREE.PerspectiveCamera(
-  THREE.MathUtils.lerp(44, 50, initialPortrait),
+  THREE.MathUtils.lerp(45, 52, initialPortrait),
   window.innerWidth / window.innerHeight,
   0.1,
   120
 );
-const initCarPullback = 1 + initialPortrait * 0.72;
-camera.position.set(4.35 * initCarPullback, 1.55 + initialPortrait * 0.55, 5.15 * initCarPullback);
+const initCarPullback = 1 + initialPortrait * 0.36;
+camera.position.set(-4.35 * initCarPullback, 1.72 + initialPortrait * 0.35, 7.45 * initCarPullback);
 
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.065;
 controls.minDistance = 2.2;
-controls.maxDistance = 21.0;
+controls.maxDistance = 12.4;
 controls.maxPolarAngle = Math.PI * 0.495;
-controls.target.set(0, 0.72 - initialPortrait * 0.24, 0.12);
+controls.target.set(0, 1.26 - initialPortrait * 0.14, -0.1);
 
 // --- Post-Processing Pipeline (Crisp High-Threshold Bloom) ---
 const composer = new EffectComposer(renderer);
@@ -823,7 +823,7 @@ window.addEventListener('resize', () => {
   const w = window.innerWidth;
   const h = window.innerHeight;
   const pf = getPortraitFactor();
-  camera.fov = THREE.MathUtils.lerp(44, 50, pf);
+  camera.fov = THREE.MathUtils.lerp(45, 52, pf);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
@@ -927,22 +927,23 @@ function animate() {
       const idleOrbit = Math.sin(elapsed * 0.22) * (0.34 * (1 - pf * 0.45));
       const combatZoom = blasterMode && transformT > 0.88 ? 1 : 0;
 
-      // On narrow portrait phones (pf > 0), smoothly pull camera back so the entire 4.6m Camaro (0%)
-      // AND full head-to-feet + door-wings Robot (100%) fit 100% cleanly between top HUD & bottom dock!
-      const portraitPullback = 1 + pf * THREE.MathUtils.lerp(0.74, 0.34, transformT);
-      const baseX = THREE.MathUtils.lerp(4.2, 2.75, transformT) - midArc * 0.45 - combatZoom * 0.45 + idleOrbit;
-      const baseY = THREE.MathUtils.lerp(1.48, 2.05, transformT) + midArc * 0.14 - combatZoom * 0.18;
-      const baseZ = THREE.MathUtils.lerp(5.1, 9.25, transformT) + midArc * 0.35 - combatZoom * 0.65;
+      // Flagship Showroom hero framing:
+      // 0% Camaro matches exact 3/4 front-right showcase shot (chandelier + arch + wall logo + full reflected bronze podium above dock!)
+      // 100% Robot glides smoothly into heroic front-right combat frame with retracted chandelier overhead!
+      const portraitPullback = 1 + pf * THREE.MathUtils.lerp(0.36, 0.28, transformT);
+      const baseX = THREE.MathUtils.lerp(-4.35, 2.25, transformT) - midArc * 0.4 - combatZoom * 0.42 + idleOrbit;
+      const baseY = THREE.MathUtils.lerp(1.72, 2.02, transformT) + midArc * 0.16 - combatZoom * 0.16;
+      const baseZ = THREE.MathUtils.lerp(7.45, 9.25, transformT) + midArc * 0.45 - combatZoom * 0.6;
 
       desiredCamPos.set(
         baseX * portraitPullback,
-        baseY + pf * THREE.MathUtils.lerp(0.55, 0.25, transformT),
+        baseY + pf * THREE.MathUtils.lerp(0.35, 0.22, transformT),
         baseZ * portraitPullback
       );
       desiredTarget.set(
         combatZoom * 0.12,
-        THREE.MathUtils.lerp(0.66, 1.38, transformT) + combatZoom * 0.08 - pf * THREE.MathUtils.lerp(0.24, 0.22, transformT),
-        0.16
+        THREE.MathUtils.lerp(1.26, 1.56, transformT) + combatZoom * 0.06 - pf * THREE.MathUtils.lerp(0.14, 0.18, transformT),
+        THREE.MathUtils.lerp(-0.1, 0.12, transformT)
       );
     } else if (cameraMode === 'closeup') {
       const sway = Math.sin(elapsed * 0.4) * 0.18;

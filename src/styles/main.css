@@ -1,8 +1,8 @@
 :root {
-  --bg-hangar: #070a10;
-  --steel-panel: rgba(11, 16, 24, 0.74);
-  --steel-panel-strong: rgba(15, 22, 34, 0.88);
-  --steel-border: rgba(255, 255, 255, 0.13);
+  --bg-hangar: #0e1116;
+  --steel-panel: rgba(12, 16, 24, 0.82);
+  --steel-panel-strong: rgba(14, 20, 30, 0.92);
+  --steel-border: rgba(255, 255, 255, 0.16);
   --steel-border-hover: rgba(255, 255, 255, 0.28);
   --armor-gold: #f4b400;
   --armor-gold-glow: rgba(244, 180, 0, 0.34);
@@ -77,8 +77,8 @@ body {
   border-left: 3px solid var(--armor-gold);
   border-radius: 10px;
   padding: 10px 14px;
-  min-width: 210px;
-  max-width: min(300px, 28vw);
+  min-width: 220px;
+  max-width: min(335px, 32vw);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
   transition: border-color 0.35s ease;
 }
@@ -115,6 +115,7 @@ body {
   font-weight: 700;
   letter-spacing: 0.03em;
   line-height: 1.15;
+  white-space: nowrap;
 }
 
 .mode-tag {
@@ -126,6 +127,8 @@ body {
   background: rgba(255, 255, 255, 0.08);
   color: var(--text-muted);
   border: 1px solid rgba(255, 255, 255, 0.12);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .mode-tag.dual-active {
