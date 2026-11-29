@@ -27,10 +27,12 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background-color: var(--bg-hangar);
   color: var(--text-primary);
   font-family: var(--font-ui);
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
   user-select: none;
 }
 
@@ -38,12 +40,14 @@ body {
   position: relative;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
 }
 
 #scene-canvas {
   display: block;
   width: 100%;
   height: 100%;
+  touch-action: none;
   cursor: grab;
 }
 
@@ -818,45 +822,115 @@ label.util-btn:focus-within {
   }
 }
 
-/* Responsive mobile layout */
+/* Responsive mobile layout (2-row zero-overlap top HUD, safe areas, touch-friendly bottom dock) */
 @media (max-width: 760px) {
   .hud-top-left {
-    top: 12px;
-    left: 12px;
+    top: calc(10px + env(safe-area-inset-top, 0px));
+    left: 10px;
+    right: 10px;
   }
 
   .unit-badge {
-    min-width: auto;
-    padding: 8px 12px;
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+    padding: 7px 11px;
+    border-radius: 10px;
   }
 
   .unit-name {
     font-size: 0.96rem;
+    white-space: nowrap;
+  }
+
+  .phase-readout {
+    margin-top: 3px;
+    font-size: 0.72rem;
   }
 
   .hud-top-right {
-    top: 12px;
-    right: 12px;
-    gap: 5px;
+    top: calc(68px + env(safe-area-inset-top, 0px));
+    left: 10px;
+    right: 10px;
+    gap: 6px;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+  }
+
+  .camera-group {
+    flex: 1 1 auto;
+    justify-content: space-between;
+    padding: 2px;
+  }
+
+  .camera-group .util-btn {
+    flex: 1 1 0;
+    justify-content: center;
+    padding: 7px 6px;
+    font-size: 0.72rem;
+    min-height: 32px;
+    white-space: nowrap;
+  }
+
+  .hud-top-right > .util-btn {
+    padding: 7px 9px;
+    min-height: 36px;
+    min-width: 36px;
+    justify-content: center;
+    flex-shrink: 0;
   }
 
   .util-btn span {
     display: none;
   }
 
-  .camera-group .util-btn {
-    padding: 6px 8px;
-    font-size: 0.72rem;
+  .glb-drawer {
+    top: calc(112px + env(safe-area-inset-top, 0px));
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-height: calc(100dvh - 128px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    z-index: 35;
+  }
+
+  .toast {
+    top: calc(114px + env(safe-area-inset-top, 0px));
+    max-width: calc(100vw - 24px);
+    width: max-content;
+    text-align: center;
+    font-size: 0.76rem;
+    padding: 8px 13px;
   }
 
   .hud-bottom {
-    bottom: 10px;
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
     width: calc(100vw - 20px);
   }
 
   .control-dock {
-    padding: 11px 12px;
-    gap: 10px;
+    padding: 10px 12px 11px;
+    gap: 9px;
+    border-radius: 13px;
+  }
+
+  .slider-wrap {
+    height: 30px;
+  }
+
+  #transform-slider::-webkit-slider-thumb {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+  }
+
+  #transform-slider::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+  }
+
+  .scrubber-ticks {
+    font-size: 0.66rem;
   }
 
   .dock-divider,
@@ -873,10 +947,50 @@ label.util-btn:focus-within {
   .transform-cta {
     width: 100%;
     justify-content: center;
-    padding: 9px 14px;
+    padding: 10px 14px;
+    min-height: 42px;
+    font-size: 0.92rem;
+  }
+
+  .livery-group {
+    gap: 7px;
+  }
+
+  .swatch-btn {
+    width: 26px;
+    height: 26px;
   }
 
   .combat-group {
-    margin-left: 0;
+    margin-left: auto;
+    gap: 6px;
+  }
+
+  .action-pill {
+    padding: 7px 11px;
+    min-height: 36px;
+    font-size: 0.76rem;
+    white-space: nowrap;
+  }
+}
+
+/* Extra-compact phones (360px or narrower, especially when "Bắn!" button is visible) */
+@media (max-width: 400px) {
+  .scrubber-ticks {
+    font-size: 0.62rem;
+  }
+
+  .livery-group {
+    gap: 5px;
+  }
+
+  .swatch-btn {
+    width: 23px;
+    height: 23px;
+  }
+
+  .action-pill {
+    padding: 7px 8px;
+    font-size: 0.73rem;
   }
 }

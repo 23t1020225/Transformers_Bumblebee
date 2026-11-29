@@ -84,16 +84,29 @@ const scene = new THREE.Scene();
 scene.environment = createAutomotiveEnvMap(renderer);
 scene.environmentIntensity = 0.88;
 
-const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 120);
-camera.position.set(4.35, 1.55, 5.15);
+function getPortraitFactor(): number {
+  const aspect = window.innerWidth / Math.max(window.innerHeight, 1);
+  // 0 on desktop/landscape (aspect >= 1.05), smoothly ramps to ~1 on narrow portrait phones (360-430px wide)
+  return THREE.MathUtils.clamp((1.05 - aspect) / 0.62, 0, 1);
+}
+
+const initialPortrait = getPortraitFactor();
+const camera = new THREE.PerspectiveCamera(
+  THREE.MathUtils.lerp(44, 50, initialPortrait),
+  window.innerWidth / window.innerHeight,
+  0.1,
+  120
+);
+const initCarPullback = 1 + initialPortrait * 0.72;
+camera.position.set(4.35 * initCarPullback, 1.55 + initialPortrait * 0.55, 5.15 * initCarPullback);
 
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.065;
 controls.minDistance = 2.2;
-controls.maxDistance = 15.5;
+controls.maxDistance = 21.0;
 controls.maxPolarAngle = Math.PI * 0.495;
-controls.target.set(0, 0.72, 0.12);
+controls.target.set(0, 0.72 - initialPortrait * 0.24, 0.12);
 
 // --- Post-Processing Pipeline (Crisp High-Threshold Bloom) ---
 const composer = new EffectComposer(renderer);
@@ -611,6 +624,8 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('resize', () => {
   const w = window.innerWidth;
   const h = window.innerHeight;
+  const pf = getPortraitFactor();
+  camera.fov = THREE.MathUtils.lerp(44, 50, pf);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
@@ -747,30 +762,38 @@ function animate() {
   hangar.update(dt, elapsed, transformT, materials.getCurrentLivery().optic);
 
   if (!userControllingCamera && cameraMode !== 'free') {
+    const pf = getPortraitFactor();
     if (cameraMode === 'cinematic') {
       const midArc = Math.sin(transformT * Math.PI);
-      const idleOrbit = Math.sin(elapsed * 0.22) * 0.34;
+      const idleOrbit = Math.sin(elapsed * 0.22) * (0.34 * (1 - pf * 0.45));
       const combatZoom = blasterMode && transformT > 0.88 ? 1 : 0;
 
-      // Keep full head-to-feet framing cleanly ABOVE the bottom transformation dock in both Robot & Combat stances!
+      // On narrow portrait phones (pf > 0), smoothly pull camera back so the entire 4.6m Camaro (0%)
+      // AND full head-to-feet + door-wings Robot (100%) fit 100% cleanly between top HUD & bottom dock!
+      const portraitPullback = 1 + pf * THREE.MathUtils.lerp(0.74, 0.34, transformT);
+      const baseX = THREE.MathUtils.lerp(4.2, 2.75, transformT) - midArc * 0.45 - combatZoom * 0.45 + idleOrbit;
+      const baseY = THREE.MathUtils.lerp(1.48, 2.05, transformT) + midArc * 0.14 - combatZoom * 0.18;
+      const baseZ = THREE.MathUtils.lerp(5.1, 9.25, transformT) + midArc * 0.35 - combatZoom * 0.65;
+
       desiredCamPos.set(
-        THREE.MathUtils.lerp(4.2, 2.75, transformT) - midArc * 0.45 - combatZoom * 0.45 + idleOrbit,
-        THREE.MathUtils.lerp(1.48, 2.05, transformT) + midArc * 0.14 - combatZoom * 0.18,
-        THREE.MathUtils.lerp(5.1, 9.25, transformT) + midArc * 0.35 - combatZoom * 0.65
+        baseX * portraitPullback,
+        baseY + pf * THREE.MathUtils.lerp(0.55, 0.25, transformT),
+        baseZ * portraitPullback
       );
       desiredTarget.set(
         combatZoom * 0.12,
-        THREE.MathUtils.lerp(0.66, 1.38, transformT) + combatZoom * 0.08,
+        THREE.MathUtils.lerp(0.66, 1.38, transformT) + combatZoom * 0.08 - pf * THREE.MathUtils.lerp(0.24, 0.22, transformT),
         0.16
       );
     } else if (cameraMode === 'closeup') {
       const sway = Math.sin(elapsed * 0.4) * 0.18;
+      const closePullback = 1 + pf * 0.55;
       desiredCamPos.set(
-        THREE.MathUtils.lerp(2.55, 0.88, transformT) + sway,
-        THREE.MathUtils.lerp(1.05, 3.24, transformT),
-        THREE.MathUtils.lerp(3.4, 2.45, transformT)
+        (THREE.MathUtils.lerp(2.55, 0.88, transformT) + sway) * closePullback,
+        THREE.MathUtils.lerp(1.05, 3.24, transformT) + pf * 0.12,
+        THREE.MathUtils.lerp(3.4, 2.45, transformT) * closePullback
       );
-      desiredTarget.set(0, THREE.MathUtils.lerp(0.68, 3.2, transformT), 0.16);
+      desiredTarget.set(0, THREE.MathUtils.lerp(0.68, 3.2, transformT) - pf * 0.14, 0.16);
     }
 
     const lerpRate = Math.min(1, dt * 3.4);

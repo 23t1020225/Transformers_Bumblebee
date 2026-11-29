@@ -65,8 +65,10 @@ export class TransformingGlbRig {
 
   private readonly bones = new Map<string, THREE.Object3D>();
   private readonly mainMaterials: THREE.MeshStandardMaterial[] = [];
+  private readonly mainMaterialBaseColors = new Map<THREE.MeshStandardMaterial, THREE.Color>();
   private readonly originalWireframes = new Map<THREE.Material, boolean>();
   private readonly tfInternalLimbsMeshes: THREE.Object3D[] = [];
+  private readonly tfUnderbodyTuckedMeshes: THREE.Object3D[] = [];
   private readonly movieBeeHeroBodyMeshes: THREE.Object3D[] = [];
   private readonly movieBeeHeroHeadMeshes: THREE.Object3D[] = [];
   private readonly camaroXenonMeshes: THREE.Mesh[] = [];
@@ -103,6 +105,7 @@ export class TransformingGlbRig {
   private readonly rFoot: THREE.Object3D | null;
 
   // Bind-pose transforms for built-in mask & gun
+  private readonly maskBasePos = new THREE.Vector3(0.1126, 0.0213, 0);
   private readonly maskDeployedQuat = new THREE.Quaternion(0.707107, 0.707107, 0, 0);
   private readonly gunBasePos = new THREE.Vector3(0.193, 0, 0);
 
@@ -184,7 +187,10 @@ export class TransformingGlbRig {
 
       // Track transplanted hero sub-layers so 0% Camaro is 100% spotless and Robot reveals real Movie 2007 sculpt!
       const nCheck = `${mesh.name} ${mesh.parent?.name || ''}`;
-      if (/TF_Internal_Limbs/i.test(nCheck)) {
+      if (/TF_Underbody_Tucked/i.test(nCheck)) {
+        this.tfUnderbodyTuckedMeshes.push(mesh);
+        mesh.visible = false; // stays hidden while parked at 0% so Camaro side sill is 100% razor-flat!
+      } else if (/TF_Internal_Limbs/i.test(nCheck)) {
         this.tfInternalLimbsMeshes.push(mesh);
       } else if (/MovieBee_Hero_Body/i.test(nCheck)) {
         this.movieBeeHeroBodyMeshes.push(mesh);
@@ -205,7 +211,7 @@ export class TransformingGlbRig {
         if ((mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
           const sm = mat as THREE.MeshStandardMaterial;
           const isFixedHardware =
-            /CamaroSS_(AlloyRim|TireRubber|BrakeRotor|BremboCaliper|ChevyCap|MirrorGlass|ChromeExhaust|DarkGrille|XenonHeadlight|RedTaillight)|MovieBee_Optics|MovieBee_Endo/i.test(
+            /CamaroSS_(AlloyRim|TireRubber|BrakeRotor|BremboCaliper|ChevyCap|MirrorGlass|ChromeExhaust|DarkGrille|SmokedHeadlight|XenonHeadlight|RedTaillight)|BattleMask_VisorOptic|MovieBee_Optics|MovieBee_Endo/i.test(
               sm.name
             );
           sm.envMapIntensity = /TireRubber/i.test(sm.name)
@@ -233,6 +239,7 @@ export class TransformingGlbRig {
           sm.needsUpdate = true;
           if (!isFixedHardware && !this.mainMaterials.includes(sm)) {
             this.mainMaterials.push(sm);
+            this.mainMaterialBaseColors.set(sm, sm.color.clone());
           }
         }
       }
@@ -264,7 +271,11 @@ export class TransformingGlbRig {
     this.rFoot = this.findBone(/^Bip001[ _]R[ _]Foot/i);
 
     if (this.maskBone) {
-      this.maskDeployedQuat.copy(this.maskBone.quaternion);
+      // Exact original artist-sculpted Bone_mask_026 tilted gently back (-5.7 deg around HeadLocal Z)
+      // so the brow hugs the helmet crown and curved cheeks tuck seamlessly into the yellow side ear-pods!
+      this.maskBasePos.copy(this.maskBone.position);
+      const tiltBack = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.1);
+      this.maskDeployedQuat.copy(tiltBack).multiply(this.maskBone.quaternion).normalize();
     }
     if (this.gunBone) {
       this.gunBasePos.copy(this.gunBone.position);
@@ -489,10 +500,13 @@ export class TransformingGlbRig {
       }
     }
 
-    // Measure exact Vehicle (0%) floor & center offset (keep MovieBee_Hero_Body hidden in Car mode!)
+    // Measure exact Vehicle (0%) floor & center offset (keep MovieBee_Hero_Body & TF_Underbody_Tucked hidden in Car mode
+    // so tires ground 100% flush on y = 0.00!)
     for (const m of this.movieBeeHeroBodyMeshes) m.visible = false;
+    for (const m of this.tfUnderbodyTuckedMeshes) m.visible = false;
     for (const m of this.tfInternalLimbsMeshes) m.visible = true;
     this.applyAnimationWeights(0, 0);
+    if (this.gunBone) this.gunBone.scale.setScalar(0.0005);
     const carBox = this.computeSkinnedWorldBox();
     const carCenter = new THREE.Vector3();
     carBox.getCenter(carCenter);
@@ -501,6 +515,7 @@ export class TransformingGlbRig {
     // Measure exact Robot (100%) floor & center offset (with real Movie 2007 Bumblebee hero body active!)
     for (const m of this.movieBeeHeroBodyMeshes) m.visible = true;
     for (const m of this.tfInternalLimbsMeshes) m.visible = false;
+    for (const m of this.tfUnderbodyTuckedMeshes) m.visible = false;
     this.applyAnimationWeights(1, 0);
     const botBox = this.computeSkinnedWorldBox();
     const botCenter = new THREE.Vector3();
@@ -509,6 +524,7 @@ export class TransformingGlbRig {
 
     // Restore initial Car visibility
     for (const m of this.movieBeeHeroBodyMeshes) m.visible = false;
+    for (const m of this.tfUnderbodyTuckedMeshes) m.visible = false;
     for (const m of this.tfInternalLimbsMeshes) m.visible = true;
   }
 
@@ -603,8 +619,30 @@ export class TransformingGlbRig {
 
   public setLivery(id: LiveryId) {
     const tint = LIVERY_TINTS[id] ?? 0xffffff;
+    const tintColor = new THREE.Color(tint);
     for (const mat of this.mainMaterials) {
-      mat.color.setHex(tint);
+      const orig = this.mainMaterialBaseColors.get(mat);
+      if (orig) {
+        // Preserve solid-color PBR materials (Rally Yellow mirrors, rear diffuser fins, battle mask armor!)
+        // when bumblebee default tint (0xffffff) is active, and tint cleanly for other liveries!
+        if (id === 'bumblebee') {
+          mat.color.copy(orig);
+        } else if (!mat.map) {
+          // For untextured solid yellow paint materials, replace with rich livery swatch color directly
+          const liverySolid: Record<LiveryId, number> = {
+            bumblebee: 0xf7cf12,
+            crimson: 0xd62424,
+            stealth: 0x252a33,
+            silver: 0xd4dde8,
+            cobalt: 0x2568dc,
+          };
+          mat.color.setHex(liverySolid[id] ?? 0xf7cf12);
+        } else {
+          mat.color.copy(orig).multiply(tintColor);
+        }
+      } else {
+        mat.color.setHex(tint);
+      }
     }
   }
 
@@ -680,23 +718,24 @@ export class TransformingGlbRig {
     // 1. Evaluate real 86-bone artist-keyframed animation (`vehicle_idle01` / `transform_v` / `idle01`)
     this.applyAnimationWeights(t, dt);
 
-    // 1b. Seamlessly swap internal folding limb layer -> full 23.6k-tri Movie 2007 `bumblebee.glb` sculpt
-    // right inside the unfolding mid-transformation window (Car exterior panels, doors, hood, bumper,
-    // 4 Camaro SS wheels, mirrors, headlights & Movie 2007 Head stay continuously visible 0% -> 100%!)
+    // 1b. Seamlessly reveal folded underbody pieces once car begins unfolding (t > 0.04) so 0% Camaro side
+    // rocker sill is 100% razor-flat & spotless, then swap internal limb layer -> full 23.6k-tri Movie 2007
+    // `bumblebee.glb` sculpt at t >= 0.42! All car exterior panels, stripes, 4 Camaro SS wheels, mirrors,
+    // diffuser fins, bowties & exhausts belong 100% to `bumblebee_transform.glb` from 0% -> 100%!
     const showMovieHeroLimbs = t >= 0.42;
     for (const m of this.movieBeeHeroBodyMeshes) m.visible = showMovieHeroLimbs;
     for (const m of this.tfInternalLimbsMeshes) m.visible = !showMovieHeroLimbs;
+    for (const m of this.tfUnderbodyTuckedMeshes) m.visible = t > 0.04 && !showMovieHeroLimbs;
     // Keep Movie 2007 Head hidden only inside closed 0% car (visible the moment hood starts lifting at t > 0.12!)
     for (const m of this.movieBeeHeroHeadMeshes) m.visible = t > 0.12;
 
-    // Live automotive lighting: Xenon headlights blaze in Car mode & glow warmly on chest in Robot mode;
-    // crimson taillights glow brightly in Car mode and dim gently once folded onto Robot back!
-    const headIntensity = THREE.MathUtils.lerp(3.4, 2.2, clamp01(t)) + Math.sin(elapsed * 2.4) * 0.12;
+    // Live automotive lighting: sleek smoked HID headlights & round fog lamps in Car mode (matching Photo 2!)
+    const headIntensity = THREE.MathUtils.lerp(1.45, 1.85, clamp01(t)) + Math.sin(elapsed * 2.4) * 0.08;
     for (const m of this.camaroXenonMeshes) {
       const mat = m.material as THREE.MeshStandardMaterial;
       if (mat && 'emissiveIntensity' in mat) mat.emissiveIntensity = headIntensity;
     }
-    const tailIntensity = THREE.MathUtils.lerp(3.2, 0.45, clamp01(t));
+    const tailIntensity = THREE.MathUtils.lerp(2.6, 0.45, clamp01(t));
     for (const m of this.camaroTailMeshes) {
       const mat = m.material as THREE.MeshStandardMaterial;
       if (mat && 'emissiveIntensity' in mat) mat.emissiveIntensity = tailIntensity;
@@ -727,16 +766,31 @@ export class TransformingGlbRig {
     }
     this.prevT = t;
 
-    // 4. Built-in Official Battle Mask (`Bone_mask_026`) positioned cleanly over the Movie 2007 sculpted face!
+    // 4. Exact Original Artist-Sculpted Battle Mask (`Bone_mask_026`) positioned & deep-fitted across the entire face!
     const maskTarget = battleMask && t > 0.88 ? 1 : 0;
     this.maskBlend += (maskTarget - this.maskBlend) * Math.min(1, dt * 11);
-    if (this.maskBone && this.maskBlend > 0.002) {
-      const mEased = clamp01(this.maskBlend);
-      const mPop = Math.min(1.06, easeOutBack(mEased));
-      this.maskBone.quaternion.slerp(this.maskDeployedQuat, mEased);
-      // Slide slightly forward (+Y in Bip001 Head local space = forward) & scale 1.24x to wrap cleanly over MovieBee_Hero_Head!
-      this.maskBone.position.set(0.113, 0.021 + mEased * 0.068, 0);
-      this.maskBone.scale.setScalar(THREE.MathUtils.lerp(0.5, 1.24 * Math.min(1, mPop), mEased));
+    if (this.maskBone) {
+      if (this.maskBlend > 0.002) {
+        const mEased = clamp01(this.maskBlend);
+        const mPop = Math.min(1.02, easeOutBack(mEased));
+        this.maskBone.quaternion.slerp(this.maskDeployedQuat, mEased);
+        // Deep-fitted coordinates in HeadLocal space (X=up, Y=forward, Z=width):
+        // pulls cheek edges back straight into yellow ear-pods (Y=-0.028, sx=1.36) while keeping front flush & full-width (sz=1.26)!
+        this.maskBone.position.set(
+          THREE.MathUtils.lerp(this.maskBasePos.x, 0.125, mEased),
+          THREE.MathUtils.lerp(-0.045, -0.028, mEased),
+          0
+        );
+        const sFactor = Math.min(1.02, mPop);
+        this.maskBone.scale.set(
+          THREE.MathUtils.lerp(0.05, 1.36 * sFactor, mEased),
+          THREE.MathUtils.lerp(0.05, 0.88 * sFactor, mEased),
+          THREE.MathUtils.lerp(0.05, 1.26 * sFactor, mEased)
+        );
+      } else {
+        // Keep stowed mask tucked invisibly inside helmet when disabled
+        this.maskBone.scale.setScalar(0.001);
+      }
     }
 
     // 5. Built-in Official Stinger Arm Cannon (`Bone_gun_065`) + Full-Body Combat Attack Stance!
@@ -846,6 +900,10 @@ export class TransformingGlbRig {
         this.muzzleFlashMesh.visible = false;
       }
     } else {
+      // Keep stowed Stinger Cannon tucked invisibly in Car/Mid-Transform so it NEVER hangs beneath the Camaro door sill!
+      if (this.gunBone && t < 0.65) {
+        this.gunBone.scale.setScalar(0.0005);
+      }
       this.muzzleGlowCore.visible = false;
       this.barrelHaloRing.visible = false;
       this.muzzleFlashMesh.visible = false;

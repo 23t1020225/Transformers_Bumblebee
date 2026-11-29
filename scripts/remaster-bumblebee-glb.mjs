@@ -325,9 +325,9 @@ function boxBlur(src, W, H, R) {
   return out;
 }
 
-function buildTf2KPbrMaps(tfBaseImg, beeBodyImg, beeEndoImg) {
+function buildTf2KPbrMaps(tfBaseImg, beeBodyImg, beeEndoImg, tfGltf, tfBin, tfVehWorld) {
   const W = 2048, H = 2048;
-  console.log('Generating 2K (2048x2048) PBR Maps for Camaro Exterior Panels...');
+  console.log('Generating 2K (2048x2048) PBR Maps + 3D-to-UV Camaro SS Racing Stripes, Mail-Slot Scoop, Quarter Windows & License Pocket...');
   const up = new Float32Array(W * H * 3);
   const lum = new Float32Array(W * H);
   const tmp = [0, 0, 0];
@@ -340,6 +340,159 @@ function buildTf2KPbrMaps(tfBaseImg, beeBodyImg, beeEndoImg) {
       lum[y * W + x] = (0.299 * tmp[0] + 0.587 * tmp[1] + 0.114 * tmp[2]) / 255;
     }
   }
+
+  // --- 3D-to-UV Vehicle-Space Decal Rasterizer (bakes exact camaro.glb Photos 1-4 details flush onto TF's own UV skin!) ---
+  // Decal codes: 0=none, 1=clear-to-RallyYellow (erases narrower old hood stripes), 2=gloss-black racing stripe,
+  // 3=hood mail-slot dark scoop, 4=triangular rear quarter glass, 5=rear black license plate recess
+  const decalMask = new Uint8Array(W * H);
+  {
+    const prim = tfGltf.meshes[0].primitives[0];
+    const pAcc = readAccessorFlat(tfGltf, tfBin, prim.attributes.POSITION);
+    const nAcc = readAccessorFlat(tfGltf, tfBin, prim.attributes.NORMAL);
+    const uvAcc = readAccessorFlat(tfGltf, tfBin, prim.attributes.TEXCOORD_0);
+    const jAcc = readAccessorFlat(tfGltf, tfBin, prim.attributes.JOINTS_0);
+    const wAcc = readAccessorFlat(tfGltf, tfBin, prim.attributes.WEIGHTS_0);
+    const iAcc = readAccessorFlat(tfGltf, tfBin, prim.indices);
+    const ibms = readAccessorFlat(tfGltf, tfBin, tfGltf.skins[0].inverseBindMatrices);
+    const joints = tfGltf.skins[0].joints;
+    const skinM = joints.map((ni, ji) =>
+      tfVehWorld[ni].clone().multiply(new THREE.Matrix4().fromArray(ibms.data.subarray(ji * 16, ji * 16 + 16)))
+    );
+    const skinNrm = skinM.map((m) => new THREE.Matrix3().getNormalMatrix(m));
+
+    // Only bake onto true exterior Camaro panels (including front doors 72/73 to unify front & rear side glass!)
+    const stripeJoints = new Set([70, 71, 72, 73, 80, 81, 82, 83, 84, 85, 11, 21, 13, 23]);
+    const vPos = new Float32Array(pAcc.count * 3);
+    const vNrm = new Float32Array(pAcc.count * 3);
+    const tv = new THREE.Vector3(), tn = new THREE.Vector3();
+    for (let i = 0; i < pAcc.count; i++) {
+      const ji = jAcc.data[i * 4];
+      tv.set(pAcc.data[i * 3], pAcc.data[i * 3 + 1], pAcc.data[i * 3 + 2]).applyMatrix4(skinM[ji]);
+      tn.set(nAcc.data[i * 3], nAcc.data[i * 3 + 1], nAcc.data[i * 3 + 2]).applyMatrix3(skinNrm[ji]).normalize();
+      vPos[i * 3] = tv.x; vPos[i * 3 + 1] = tv.y; vPos[i * 3 + 2] = tv.z;
+      vNrm[i * 3] = tn.x; vNrm[i * 3 + 1] = tn.y; vNrm[i * 3 + 2] = tn.z;
+    }
+
+    for (let t = 0; t < iAcc.data.length; t += 3) {
+      const i0 = iAcc.data[t], i1 = iAcc.data[t + 1], i2 = iAcc.data[t + 2];
+      const j0 = jAcc.data[i0 * 4];
+      if (!stripeJoints.has(j0) || wAcc.data[i0 * 4] < 0.5) continue;
+
+      const u0 = uvAcc.data[i0 * 2] * W, vv0 = uvAcc.data[i0 * 2 + 1] * H;
+      const u1 = uvAcc.data[i1 * 2] * W, vv1 = uvAcc.data[i1 * 2 + 1] * H;
+      const u2 = uvAcc.data[i2 * 2] * W, vv2 = uvAcc.data[i2 * 2 + 1] * H;
+
+      const minX = Math.max(0, Math.floor(Math.min(u0, u1, u2)) - 1);
+      const maxX = Math.min(W - 1, Math.ceil(Math.max(u0, u1, u2)) + 1);
+      const minY = Math.max(0, Math.floor(Math.min(vv0, vv1, vv2)) - 1);
+      const maxY = Math.min(H - 1, Math.ceil(Math.max(vv0, vv1, vv2)) + 1);
+
+      const denom = (vv1 - vv2) * (u0 - u2) + (u2 - u1) * (vv0 - vv2);
+      if (Math.abs(denom) < 1e-4) continue;
+      const invD = 1 / denom;
+
+      for (let py = minY; py <= maxY; py++) {
+        for (let px = minX; px <= maxX; px++) {
+          const cx = px + 0.5, cy = py + 0.5;
+          const b0 = ((vv1 - vv2) * (cx - u2) + (u2 - u1) * (cy - vv2)) * invD;
+          const b1 = ((vv2 - vv0) * (cx - u2) + (u0 - u2) * (cy - vv2)) * invD;
+          const b2 = 1 - b0 - b1;
+          if (b0 < -0.02 || b1 < -0.02 || b2 < -0.02) continue;
+
+          const wx = b0 * vPos[i0 * 3] + b1 * vPos[i1 * 3] + b2 * vPos[i2 * 3];
+          const wy = b0 * vPos[i0 * 3 + 1] + b1 * vPos[i1 * 3 + 1] + b2 * vPos[i2 * 3 + 1];
+          const wz = b0 * vPos[i0 * 3 + 2] + b1 * vPos[i1 * 3 + 2] + b2 * vPos[i2 * 3 + 2];
+          const nx = b0 * vNrm[i0 * 3] + b1 * vNrm[i1 * 3] + b2 * vNrm[i2 * 3];
+          const ny = b0 * vNrm[i0 * 3 + 1] + b1 * vNrm[i1 * 3 + 1] + b2 * vNrm[i2 * 3 + 1];
+          const nz = b0 * vNrm[i0 * 3 + 2] + b1 * vNrm[i1 * 3 + 2] + b2 * vNrm[i2 * 3 + 2];
+          const ax = Math.abs(wx);
+          const pi = py * W + px;
+
+          // 1. Front Bumper Top Nose (j0 === 70): erase old TF narrow hood-stripe stub to pure Rally Yellow
+          //    and paint the iconic centered horizontal black Camaro SS Mail-Slot Intake Scoop (Photo 1 & 2!)
+          if (j0 === 70 && ny > 0.35 && wy >= 0.386 && wz >= 1.23 && wz <= 1.412 && ax <= 0.34) {
+            if (ax <= 0.145 && wz >= 1.332 && wz <= 1.388 && wy >= 0.398 && wy <= 0.436) {
+              decalMask[pi] = 3; // Sleek black mail-slot intake scoop!
+            } else {
+              decalMask[pi] = 1; // Clean pure Rally Yellow nose lip between hood & grille!
+            }
+            continue;
+          }
+
+          // 2. Continuous Wide Dual Black Racing Stripes + Crisp Thin Outer Pinstripes (Photos 1, 2, 3, 4!)
+          //    - Hood (j0===71, z: 0.56..1.27)
+          //    - Roof (j0===81 exclusively so windshield j0===82 stays 100% clean glass!)
+          //    - Trunk deck (j0===85, plus narrow upper trunk bridge on j0===84 behind rear glass)
+          const onHood = j0 === 71 && ny > 0.45 && wy > 0.38 && wz >= 0.56 && wz <= 1.275;
+          const onRoof =
+            (j0 === 81 && ny > 0.55 && wy > 0.59 && wz >= -0.205 && wz <= 0.365) ||
+            (j0 === 84 && ny > 0.72 && wy >= 0.652 && wz >= -0.21);
+          const onTrunk =
+            (j0 === 85 && ny > 0.45 && wy > 0.435 && wz >= -1.048 && wz <= -0.76) ||
+            (j0 === 84 && ny > 0.65 && wy < 0.54 && wz <= -0.735);
+
+          if (onHood || onRoof || onTrunk) {
+            // Slight sporty flare at front hood & rear trunk matching camaro.glb Photos 1 & 4
+            const flare = onTrunk ? clamp((-0.74 - wz) * 0.12, 0, 0.036) : onHood ? clamp((1.24 - wz) * 0.03, 0, 0.02) : 0;
+            const inner = 0.066 + flare * 0.35;
+            const outer = 0.210 + flare;
+            const pinIn = outer + 0.015;
+            const pinOut = pinIn + 0.015;
+            const pin2In = pinOut + 0.012;
+            const pin2Out = pin2In + 0.012;
+
+            const inMainStripe = ax >= inner && ax <= outer;
+            // Outer straight black hood accent strip matching Photo 1 & Photo 3!
+            const inHoodOuterAccent = onHood && ax >= 0.258 && ax <= 0.282 && wz >= 0.57 && wz <= 0.98;
+            const inTrunkPin = onTrunk && ((ax >= pinIn && ax <= pinOut) || (ax >= pin2In && ax <= pin2Out));
+
+            if (inMainStripe || inHoodOuterAccent || inTrunkPin) {
+              decalMask[pi] = 2; // Deep gloss-black Camaro SS racing stripe!
+            } else if (ax < 0.35) {
+              decalMask[pi] = 1; // Clear ALL original narrower TF stripes on Hood, Roof & Trunk center cleanly to pure Rally Yellow!
+            }
+            continue;
+          }
+
+          // 3. Seamless Continuous Camaro Side Greenhouse: Front Door Glass (j0=72/73) + Rear Quarter Window (j0=84)!
+          //    Matches camaro.glb Photo 3: ZERO yellow B-pillar gap, identical top roofline arch (y=0.641 -> 0.516),
+          //    identical bottom beltline (y=0.476 -> 0.514), and identical glossy obsidian tinted glass shade!
+          if ((j0 === 72 || j0 === 73) && Math.abs(nx) > 0.35 && wy >= 0.474 && wy <= 0.650 && ax >= 0.33 && ax <= 0.468 && wz >= -0.185 && wz <= 0.42) {
+            // Skip original door mirror cluster protruding outward near front of door (ax > 0.455 && wz > 0.30)
+            if (!(ax > 0.455 && wz > 0.30)) {
+              decalMask[pi] = 6; // Unify non-yellow front door window glass to matching glossy obsidian!
+              continue;
+            }
+          }
+          if (j0 === 84 && Math.abs(nx) > 0.48 && ax >= 0.32 && wz >= -0.46 && wz <= -0.115 && wy >= 0.472 && wy <= 0.652) {
+            // Exact slanted B-pillar seam where Bone_frontdoor_L/R meets Bone_trunk_02_083:
+            // bottom (y=0.476) is at z=-0.171, top (y=0.642) is at z=-0.125!
+            const tY = clamp((wy - 0.476) / (0.642 - 0.476), 0, 1);
+            const zSeam = -0.171 + tY * (-0.125 - (-0.171));
+            const zRearTip = -0.448;
+            const uWin = (wz - zRearTip) / (zSeam - zRearTip); // 0 at rear tip, 1 right at door-glass seam!
+            if (uWin >= 0.0 && uWin <= 1.06) {
+              const uClamped = clamp(uWin, 0, 1);
+              // Bottom beltline flows seamlessly from door glass y=0.476 -> gently sweeping up to y=0.514 at rear tip
+              const minWinY = 0.476 + Math.pow(1 - uClamped, 1.35) * 0.038;
+              // Top roofline flows seamlessly from door glass y=0.641 -> smooth fastback curve down to y=0.516 at rear tip
+              const maxWinY = 0.516 + Math.pow(uClamped, 0.78) * (0.641 - 0.516);
+              if (wy >= minWinY && wy <= maxWinY) {
+                decalMask[pi] = 4; // Matching glossy obsidian rear quarter glass, ZERO yellow gap!
+                continue;
+              }
+            }
+          }
+
+          // 4. Recessed Black Rear License Plate Pocket (Photo 4!)
+          if ((j0 === 11 || j0 === 21) && nz < -0.50 && ax <= 0.138 && wy >= 0.205 && wy <= 0.320 && wz < -0.975) {
+            decalMask[pi] = 5;
+          }
+        }
+      }
+    }
+  }
+
   const blur2 = boxBlur(lum, W, H, 4);
   const baseRgb = new Uint8Array(W * H * 3);
   const ormRgb = new Uint8Array(W * H * 3);
@@ -358,12 +511,16 @@ function buildTf2KPbrMaps(tfBaseImg, beeBodyImg, beeEndoImg) {
       const g = clamp(up[o + 1] + sharp * 0.5, 0, 255);
       const b = clamp(up[o + 2] + sharp * 0.5, 0, 255);
       const [h, s, v] = rgbToHsv(r, g, b);
+      const dm = decalMask[pi];
 
       const inTaillight = ux1024 >= 542 && ux1024 <= 665 && uy1024 >= 638 && uy1024 <= 680;
-      const isTaillight = inTaillight && (h <= 22 || h >= 338) && s > 0.55 && v > 0.42;
-      const isYellowPaint = !isTaillight && h >= 26 && h <= 66 && s >= 0.36 && v >= 0.16;
-      const isGlassOrStripe = !isYellowPaint && !isTaillight && v < 0.115 && s < 0.3;
-      const isChrome = !isYellowPaint && !isTaillight && s < 0.16 && v >= 0.62;
+      const isTaillight = dm === 0 && inTaillight && (h <= 22 || h >= 338) && s > 0.55 && v > 0.42;
+      const isOrigYellow = !isTaillight && h >= 26 && h <= 66 && s >= 0.36 && v >= 0.16;
+      const isUnifiedFrontGlass = dm === 6 && !isOrigYellow && !isTaillight;
+      const isYellowPaint = dm === 1 || ((dm === 0 || dm === 6) && isOrigYellow);
+      const isGlassOrStripe =
+        dm === 2 || dm === 3 || dm === 4 || dm === 5 || isUnifiedFrontGlass || (!isYellowPaint && !isTaillight && v < 0.115 && s < 0.3);
+      const isChrome = dm === 0 && !isYellowPaint && !isTaillight && s < 0.16 && v >= 0.62;
 
       let outR = r, outG = g, outB = b;
       let ao = clamp(0.88 + (lum[pi] - blur2[pi]) * 1.4, 0.35, 1.0);
@@ -371,27 +528,42 @@ function buildTf2KPbrMaps(tfBaseImg, beeBodyImg, beeEndoImg) {
       let emR = 0, emG = 0, emB = 0, hVal = 0.6;
 
       if (isTaillight) {
-        outR = 235; outG = 24; outB = 18; emR = 255; emG = 26; emB = 14;
+        // Realistic dark ruby red Camaro quad taillights matching Photo 4!
+        outR = 210; outG = 22; outB = 18; emR = 175; emG = 16; emB = 10;
         roughness = 0.1; metallic = 0.12; clearcoat = 1.0; ao = 1.0;
+      } else if (dm === 2 || dm === 3 || dm === 4 || dm === 5 || isUnifiedFrontGlass) {
+        // Crisp 3D-to-UV baked Camaro SS glossy racing stripes, mail-slot scoop, seamless front+rear obsidian side glass & license plate box!
+        const isSideGlass = dm === 4 || isUnifiedFrontGlass;
+        outR = isSideGlass ? 10 : 14;
+        outG = isSideGlass ? 12 : 15;
+        outB = isSideGlass ? 16 : 18;
+        metallic = isSideGlass ? 0.36 : 0.14;
+        roughness = isSideGlass ? 0.04 : dm === 2 ? 0.10 : 0.38;
+        clearcoat = isSideGlass || dm === 2 ? 1.0 : 0.15;
+        ao = dm === 3 || dm === 5 ? 0.45 : 0.94;
+        hVal = dm === 3 || dm === 5 ? 0.32 : 0.60;
       } else if (isYellowPaint) {
         sampleMirroredBilinear(beeBodyImg, x * 0.35, y * 0.35, armorSample);
         const aLum = (armorSample[0] * 0.3 + armorSample[1] * 0.59 + armorSample[2] * 0.11) / 255;
-        const flake = (hash2D(x, y) - 0.5) * 6.5;
-        const seamDark = clamp(1.0 + Math.min(0, lum[pi] - blur2[pi]) * 1.7, 0.6, 1.0);
-        const wear = 0.95 + aLum * 0.08;
-        // Iconic rich Golden-Yellow Camaro Sunset Gold matching MovieBee_Body_Remastered & reference photo (zero orange/green cast!)
-        outR = clamp(r * 1.04 * seamDark * wear + flake, 0, 255);
-        outG = clamp(g * 0.74 * seamDark * wear + flake * 0.68, 0, 255);
-        outB = clamp(b * 0.24 * seamDark + Math.max(0, flake * 0.25), 0, 255);
-        metallic = 0.38;
-        roughness = clamp(0.13 + (1 - seamDark) * 0.2, 0.10, 0.32);
-        clearcoat = clamp(0.98 - (1 - seamDark) * 0.3, 0.65, 1.0);
+        const flake = (hash2D(x, y) - 0.5) * 5.5;
+        const seamDark = dm === 1 ? 1.0 : clamp(1.0 + Math.min(0, lum[pi] - blur2[pi]) * 1.6, 0.64, 1.0);
+        const wear = 0.96 + aLum * 0.07;
+        // Pure Bright Camaro Rally Yellow matching Photos 1-4 (no dark orange or green cast!)
+        const baseR = dm === 1 ? 246 : r;
+        const baseG = dm === 1 ? 202 : g;
+        const baseB = dm === 1 ? 24 : b;
+        outR = clamp(baseR * 1.02 * seamDark * wear + flake, 0, 255);
+        outG = clamp(baseG * 0.98 * seamDark * wear + flake * 0.85, 0, 255);
+        outB = clamp(baseB * 0.24 * seamDark + Math.max(0, flake * 0.15), 0, 255);
+        metallic = 0.34;
+        roughness = clamp(0.12 + (1 - seamDark) * 0.18, 0.10, 0.30);
+        clearcoat = clamp(0.98 - (1 - seamDark) * 0.25, 0.70, 1.0);
         hVal = 0.60; // showroom liquid-smooth clearcoat!
       } else if (isGlassOrStripe) {
-        outR = clamp(r * 0.45 + 4, 4, 30);
-        outG = clamp(g * 0.48 + 5, 5, 34);
-        outB = clamp(b * 0.58 + 8, 8, 42);
-        metallic = 0.26; roughness = 0.04; clearcoat = 1.0; hVal = 0.60;
+        outR = clamp(r * 0.45 + 4, 4, 28);
+        outG = clamp(g * 0.48 + 5, 5, 32);
+        outB = clamp(b * 0.58 + 8, 8, 40);
+        metallic = 0.28; roughness = 0.04; clearcoat = 1.0; hVal = 0.60;
       } else if (isChrome) {
         sampleMirroredBilinear(beeEndoImg, x * 0.62, y * 0.62, endoSample);
         const br = ((endoSample[0] + endoSample[1] + endoSample[2]) / 765 - 0.5) * 26;
@@ -475,13 +647,13 @@ function buildBee1KPbrSet(srcImg, isMostlyEndo = false) {
       let roughness = 0.32, metallic = 0.86, clearcoat = 0.0, hVal = lum[pi];
 
       if (isYellow) {
-        // Match Sunset Camaro Gold clearcoat exactly!
+        // Match bright Camaro Rally Yellow from Photos 1-4 seamlessly!
         outR = clamp(r * 1.04, 0, 255);
-        outG = clamp(g * 0.86, 0, 255);
-        outB = clamp(b * 0.52, 0, 255);
-        metallic = 0.38;
-        roughness = clamp(0.16 + (1 - ao) * 0.25, 0.12, 0.42);
-        clearcoat = 0.92;
+        outG = clamp(g * 1.00, 0, 255);
+        outB = clamp(b * 0.25, 0, 255);
+        metallic = 0.34;
+        roughness = clamp(0.14 + (1 - ao) * 0.22, 0.11, 0.38);
+        clearcoat = 0.94;
         hVal = 0.55 + clamp(lum[pi] - blur2[pi], -0.15, 0.15) * 0.5;
       } else {
         // Gleaming gunmetal/chrome/bronze cybernetic movie endoskeleton!
@@ -513,7 +685,7 @@ function buildBee1KPbrSet(srcImg, isMostlyEndo = false) {
 // ============================================================================
 // 4. PN-TRIANGLES CURVED SUBDIVISION + SPLIT INTO CAR PANELS & INTERNAL LIMBS
 // ============================================================================
-function subdivideAndSplitTfBody(gltf, bin, meshIdx) {
+function subdivideAndSplitTfBody(gltf, bin, meshIdx, tfVehWorld) {
   const prim = gltf.meshes[meshIdx].primitives[0];
   const posAcc = readAccessorFlat(gltf, bin, prim.attributes.POSITION);
   const nrmAcc = readAccessorFlat(gltf, bin, prim.attributes.NORMAL);
@@ -525,14 +697,29 @@ function subdivideAndSplitTfBody(gltf, bin, meshIdx) {
   const origPos = posAcc.data, origNrm = nrmAcc.data, origUv = uvAcc.data;
   const origJnt = jntAcc.data, origWgt = wgtAcc.data, origIdx = idxAcc.data;
 
+  // Evaluate exact vertex Y in `vehicle_idle01` so any folded internal-limb geometry hanging below
+  // the Camaro door rocker sill (y < 0.092) can be split into `TF_Underbody_Tucked` for a 100% razor-flat sill!
+  const ibms = readAccessorFlat(gltf, bin, gltf.skins[0].inverseBindMatrices);
+  const joints = gltf.skins[0].joints;
+  const skinM = joints.map((ni, ji) =>
+    tfVehWorld[ni].clone().multiply(new THREE.Matrix4().fromArray(ibms.data.subarray(ji * 16, ji * 16 + 16)))
+  );
+  const vehY = new Float32Array(posAcc.count);
+  const tv = new THREE.Vector3();
+  for (let i = 0; i < posAcc.count; i++) {
+    const ji = origJnt[i * 4];
+    tv.set(origPos[i * 3], origPos[i * 3 + 1], origPos[i * 3 + 2]).applyMatrix4(skinM[ji]);
+    vehY[i] = tv.y;
+  }
+
   // Strip low-poly wheels (replaced by 4 real Camaro SS wheels) AND old TF head (replaced by real Movie 2007 Head from bumblebee.glb!)
-  // NOTE: KEEP joint 27 (Bone_mask_026 Battle Mask!) & joint 66 (Bone_gun_065 Stinger Cannon!)
+  // NOTE: KEEP joint 27 (exact original artist-sculpted Bone_mask_026 Battle Mask!) & joint 66 (Bone_gun_065 Stinger Cannon!)
   const stripJoints = new Set([12, 22, 77, 79, 26]);
 
   // Joints representing REAL CAR EXTERIOR PANELS + Mask + Gun (ALWAYS visible 0% -> 100%!)
   const carExteriorJoints = new Set([
     11, 13, 21, 23, // rearbumper L/R, fender L/R
-    27, // Bone_mask_026 (Battle Mask!)
+    27, // Bone_mask_026 (Original Artist-Sculpted Battle Mask!)
     66, // Bone_gun_065 (Stinger Arm Cannon!)
     70, 71, 72, 73, 74, 75, 76, 78, // frontbumper, bonnet, doors L/R, headlights L/R, sidegarnish L/R
     80, 81, 82, 83, 84, 85, // roof 01/02/03, trunk 01/02/03
@@ -540,6 +727,7 @@ function subdivideAndSplitTfBody(gltf, bin, meshIdx) {
 
   const exteriorTris = [];
   const internalLimbTris = [];
+  const underbodyTuckedTris = [];
   let stripped = 0;
 
   for (let t = 0; t < origIdx.length; t += 3) {
@@ -560,10 +748,17 @@ function subdivideAndSplitTfBody(gltf, bin, meshIdx) {
       carExteriorJoints.has(domJ(i0)) ||
       carExteriorJoints.has(domJ(i1)) ||
       carExteriorJoints.has(domJ(i2));
-    if (isExt) exteriorTris.push(i0, i1, i2);
-    else internalLimbTris.push(i0, i1, i2);
+    if (isExt) {
+      exteriorTris.push(i0, i1, i2);
+    } else {
+      const minY = Math.min(vehY[i0], vehY[i1], vehY[i2]);
+      if (minY < 0.094) underbodyTuckedTris.push(i0, i1, i2);
+      else internalLimbTris.push(i0, i1, i2);
+    }
   }
-  console.log(`TF body split: ${exteriorTris.length / 3} car-exterior tris, ${internalLimbTris.length / 3} internal-limb tris, ${stripped} stripped (wheels+old head)`);
+  console.log(
+    `TF body split: ${exteriorTris.length / 3} car-exterior tris, ${internalLimbTris.length / 3} internal-upper tris, ${underbodyTuckedTris.length / 3} underbody-tucked tris, ${stripped} stripped (wheels+old head)`
+  );
 
   // Welded smooth normal map for zero-crack PN subdivision
   const origVertCount = posAcc.count;
@@ -689,6 +884,7 @@ function subdivideAndSplitTfBody(gltf, bin, meshIdx) {
   return {
     carExterior: runPNSubdivide(exteriorTris),
     internalLimbs: runPNSubdivide(internalLimbTris),
+    underbodyTucked: runPNSubdivide(underbodyTuckedTris),
   };
 }
 
@@ -826,8 +1022,8 @@ function extractCamaroBoneGrafts(camGltf, camBin, tfVehWorld) {
     };
   }
 
-  // Helper to bake a crisp 3D circular Xenon HID projector lens + halo ring directly into a car bone's exact local space!
-  function buildXenonLensOnBone(name, tfBoneNodeIdx, vehPos, radius, yawRad) {
+  // Helper to bake a crisp 3D circular projector/fog lens directly into a car bone's exact local space!
+  function buildXenonLensOnBone(name, tfBoneNodeIdx, vehPos, radius, yawRad, matRole = 'xenonGlow') {
     const segs = 24;
     const boneInv = tfVehWorld[tfBoneNodeIdx].clone().invert();
     const lensW = new THREE.Matrix4()
@@ -839,7 +1035,7 @@ function extractCamaroBoneGrafts(camGltf, camBin, tfVehWorld) {
     const outPos = [], outNrm = [], outIdx = [];
     const v = new THREE.Vector3(), n = new THREE.Vector3(0, 0, 1).applyMatrix3(nrmMat).normalize();
 
-    // Center vertex (slightly domed forward +0.008 so lens catches bloom cleanly without z-fighting)
+    // Center vertex (slightly domed forward +0.008 so lens catches studio highlight cleanly without z-fighting)
     v.set(0, 0, 0.008).applyMatrix4(totalM);
     outPos.push(v.x, v.y, v.z);
     outNrm.push(n.x, n.y, n.z);
@@ -856,7 +1052,62 @@ function extractCamaroBoneGrafts(camGltf, camBin, tfVehWorld) {
     return {
       name,
       tfBoneNodeIdx,
-      matRole: 'xenonGlow',
+      matRole,
+      pos: new Float32Array(outPos),
+      nrm: new Float32Array(outNrm),
+      idx: new Uint32Array(outIdx),
+    };
+  }
+
+  // Helper to sculpt a sleek Rally-Yellow vertical Camaro rear diffuser fin (matching Photo 4!)
+  // baked directly onto `Bone_rearbumper_L_010` (node 20) or `Bone_rearbumper_R_020` (node 30)!
+  function buildRearDiffuserFinOnBone(name, tfBoneNodeIdx, vehX) {
+    const boneInv = tfVehWorld[tfBoneNodeIdx].clone().invert();
+    const nrmMat = new THREE.Matrix3().getNormalMatrix(boneInv);
+    // Curve matches exact TF rear valence slope cleanly & flush (no bottom overhang!)
+    const curveBack = Math.abs(vehX) * 0.14;
+    const yBot = 0.114, yTop = 0.188;
+    const zInTop = -1.005 + curveBack, zOutTop = -1.050 + curveBack;
+    const zInBot = -0.950 + curveBack, zOutBot = -1.015 + curveBack;
+    const hwIn = 0.015, hwOut = 0.010; // chunky sculpted Rally-Yellow vertical fins matching Photo 4!
+
+    const corners = [
+      [vehX - hwIn, yBot, zInBot],   // 0: inner-left-bot
+      [vehX + hwIn, yBot, zInBot],   // 1: inner-right-bot
+      [vehX + hwIn, yTop, zInTop],   // 2: inner-right-top
+      [vehX - hwIn, yTop, zInTop],   // 3: inner-left-top
+      [vehX - hwOut, yBot, zOutBot], // 4: outer(-Z)-left-bot
+      [vehX + hwOut, yBot, zOutBot], // 5: outer(-Z)-right-bot
+      [vehX + hwOut, yTop, zOutTop], // 6: outer(-Z)-right-top
+      [vehX - hwOut, yTop, zOutTop], // 7: outer(-Z)-left-top
+    ];
+    // Strict CCW outward-facing triangle winding for every face so bright Rally Yellow clearcoat catches studio light!
+    const faces = [
+      { idx: [4, 7, 6, 5], n: [0, 0, -1] }, // outer rear-facing vertical edge (-Z)
+      { idx: [0, 4, 7, 3], n: [-1, 0, 0] }, // left vertical flank (-X)
+      { idx: [1, 2, 6, 5], n: [1, 0, 0] },  // right vertical flank (+X)
+      { idx: [0, 1, 5, 4], n: [0, -1, 0] }, // bottom bevel (-Y)
+      { idx: [3, 7, 6, 2], n: [0, 1, 0] },  // top fillet (+Y)
+      { idx: [0, 3, 2, 1], n: [0, 0, 1] },  // inner backing (+Z)
+    ];
+
+    const outPos = [], outNrm = [], outIdx = [];
+    const v = new THREE.Vector3(), n = new THREE.Vector3();
+    for (const f of faces) {
+      const base = outPos.length / 3;
+      n.set(f.n[0], f.n[1], f.n[2]).applyMatrix3(nrmMat).normalize();
+      for (const ci of f.idx) {
+        const c = corners[ci];
+        v.set(c[0], c[1], c[2]).applyMatrix4(boneInv);
+        outPos.push(v.x, v.y, v.z);
+        outNrm.push(n.x, n.y, n.z);
+      }
+      outIdx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+    return {
+      name,
+      tfBoneNodeIdx,
+      matRole: 'mirrorPaint',
       pos: new Float32Array(outPos),
       nrm: new Float32Array(outNrm),
       idx: new Uint32Array(outIdx),
@@ -878,11 +1129,16 @@ function extractCamaroBoneGrafts(camGltf, camBin, tfVehWorld) {
     // Twin Chrome Camaro SS Rear Exhaust Pipes on real folding rear bumper L/R!
     { name: 'Camaro_Exhaust_L', ...transformCamMeshToBone(27, 20, 'chrome') },
     { name: 'Camaro_Exhaust_R', ...transformCamMeshToBone(29, 30, 'chrome') },
-    // Precision-recessed Glowing Xenon Headlights & Round Fog Lights baked right into Bone_headlight_L/R pockets!
-    buildXenonLensOnBone('Camaro_XenonLights_L', 95, [0.332, 0.348, 1.334], 0.039, 0.24),
-    buildXenonLensOnBone('Camaro_XenonLights_R', 96, [-0.332, 0.348, 1.334], 0.039, -0.24),
-    buildXenonLensOnBone('Camaro_XenonLights_FogL', 95, [0.352, 0.194, 1.352], 0.025, 0.26),
-    buildXenonLensOnBone('Camaro_XenonLights_FogR', 96, [-0.352, 0.194, 1.352], 0.025, -0.26),
+    // 4 Sculpted Rally-Yellow Vertical Rear Diffuser Fins between Twin Exhausts (Photo 4!)
+    buildRearDiffuserFinOnBone('Camaro_DiffuserFin_L1', 20, 0.066),
+    buildRearDiffuserFinOnBone('Camaro_DiffuserFin_L2', 20, 0.184),
+    buildRearDiffuserFinOnBone('Camaro_DiffuserFin_R1', 30, -0.066),
+    buildRearDiffuserFinOnBone('Camaro_DiffuserFin_R2', 30, -0.184),
+    // Recessed Smoked HID Headlights (sleek dark-crystal look matching Photo 2!) & Crisp Circular Lower Fog Lamps!
+    buildXenonLensOnBone('Camaro_SmokedHeadlight_L', 95, [0.332, 0.348, 1.320], 0.025, 0.24, 'smokedHeadlight'),
+    buildXenonLensOnBone('Camaro_SmokedHeadlight_R', 96, [-0.332, 0.348, 1.320], 0.025, -0.24, 'smokedHeadlight'),
+    buildXenonLensOnBone('Camaro_XenonLights_FogL', 95, [0.352, 0.194, 1.350], 0.023, 0.26, 'xenonGlow'),
+    buildXenonLensOnBone('Camaro_XenonLights_FogR', 96, [-0.352, 0.194, 1.350], 0.023, -0.26, 'xenonGlow'),
   ].filter((g) => g && g.pos);
 
   console.log(`Extracted ${grafts.length} real camaro.glb exterior parts grafted directly onto animated TF car bones!`);
@@ -1103,6 +1359,363 @@ function buildRetargetedMovieBumblebeeMeshes(beeGltf, beeBin, tfGltf, tfBin) {
 }
 
 // ============================================================================
+// 6b. SCULPT FULL-WRAP MOVIE 2007 BUMBLEBEE BATTLE MASK ON `Bone_mask_026`
+//     (Wraps 170 deg ear-to-ear, helmet brow to chin, sealed inner titanium shell,
+//      sculpted Rally-Yellow brow/nose/cheek/chin armor + glowing cyan visor optics!)
+// ============================================================================
+function buildFullWrapBattleMask(tfGltf, tfBin, retargetedHeadParts) {
+  const tfIbms = readAccessorFlat(tfGltf, tfBin, tfGltf.skins[0].inverseBindMatrices);
+  const ibmHead = new THREE.Matrix4().fromArray(tfIbms.data.subarray(26 * 16, 26 * 16 + 16));
+  const maskNodeIdx = tfGltf.skins[0].joints[27]; // node 36 = Bone_mask_026
+  const maskNode = tfGltf.nodes[maskNodeIdx];
+
+  // Exact deployed local transform of Bone_mask_026 inside Bip001 Head (1:1 bind pose = no distortion!)
+  const maskBindInHead = new THREE.Matrix4().compose(
+    new THREE.Vector3(...(maskNode.translation || [0.1126, 0.0213, 0])),
+    new THREE.Quaternion(...(maskNode.rotation || [0.7071063, 0.7071072, 0, 0])).normalize(),
+    new THREE.Vector3(1, 1, 1)
+  );
+  const headToMaskLocal = maskBindInHead.clone().invert();
+  const nrmHeadToMask = new THREE.Matrix3().getNormalMatrix(headToMaskLocal);
+
+  // Sample exact inner face surface (MovieBee_Hero_Head prims 0 & 2 = face endo + eyes, skipping outer ear-pods!)
+  // to build a smooth analytical + empirical radial envelope R(x, |theta|) guaranteeing ZERO clipping & ZERO side gap!
+  const NX = 18, NT = 15;
+  const xMin = -0.015, xMax = 0.245;
+  const tMax = 1.50; // +/-86 deg wrap (reaches smoothly behind the front lip of both yellow ear-pods!)
+  const rGrid = new Float32Array(NX * NT).fill(0.115);
+
+  const tv = new THREE.Vector3();
+  for (const part of retargetedHeadParts) {
+    // Include face endo (0), eyes (2), and ONLY front helmet brow (1 when |theta| < 0.85) so side ear-pods stay external!
+    const isHelmet = part.beeMeshIdx === 2;
+    for (let i = 0; i < part.posF32.length; i += 3) {
+      tv.set(part.posF32[i], part.posF32[i + 1], part.posF32[i + 2]).applyMatrix4(ibmHead);
+      if (tv.x < xMin - 0.02 || tv.x > xMax + 0.02 || tv.y < -0.02) continue;
+      const th = Math.atan2(Math.abs(tv.z), Math.max(tv.y, 1e-4));
+      if (th > tMax + 0.08) continue;
+      if (isHelmet && th > 0.78 && tv.x < 0.19) continue; // let mask cheek plates tuck cleanly behind yellow ear-pods!
+      const rad = Math.hypot(tv.y, tv.z);
+      const ix = clamp(Math.round(((tv.x - xMin) / (xMax - xMin)) * (NX - 1)), 0, NX - 1);
+      const it = clamp(Math.round((th / tMax) * (NT - 1)), 0, NT - 1);
+      if (rad > rGrid[ix * NT + it]) rGrid[ix * NT + it] = rad;
+    }
+  }
+
+  // Smooth the radial envelope gently so armor plates have liquid-smooth automotive curvature while NEVER dipping below head surface!
+  const smoothR = new Float32Array(rGrid);
+  for (let pass = 0; pass < 3; pass++) {
+    const tmp = new Float32Array(smoothR);
+    for (let ix = 0; ix < NX; ix++) {
+      for (let it = 0; it < NT; it++) {
+        let sum = 0, wSum = 0;
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dt = -1; dt <= 1; dt++) {
+            const nx = clamp(ix + dx, 0, NX - 1), nt = clamp(it + dt, 0, NT - 1);
+            const w = dx === 0 && dt === 0 ? 4 : 1;
+            sum += tmp[nx * NT + nt] * w;
+            wSum += w;
+          }
+        }
+        const avg = sum / wSum;
+        // Keep strictly >= original head surface + safety cushion so ZERO face vertex can ever poke out!
+        smoothR[ix * NT + it] = Math.max(rGrid[ix * NT + it], avg);
+      }
+    }
+  }
+
+  function sampleHeadR(x, absTheta) {
+    const fx = clamp((x - xMin) / (xMax - xMin), 0, 1) * (NX - 1);
+    const ft = clamp(absTheta / tMax, 0, 1) * (NT - 1);
+    const x0 = Math.floor(fx), x1 = Math.min(NX - 1, x0 + 1), wx = fx - x0;
+    const t0 = Math.floor(ft), t1 = Math.min(NT - 1, t0 + 1), wt = ft - t0;
+    const r00 = smoothR[x0 * NT + t0], r01 = smoothR[x0 * NT + t1];
+    const r10 = smoothR[x1 * NT + t0], r11 = smoothR[x1 * NT + t1];
+    return (r00 * (1 - wt) + r01 * wt) * (1 - wx) + (r10 * (1 - wt) + r11 * wt) * wx;
+  }
+
+  // Cylindrical-spherical solid armor-shell builder in HeadLocal space -> converted directly to Bone_mask_026 local space!
+  // Builds a closed thick 3D armor plate with LIQUID-SMOOTH shared-vertex normals on the outer surface + crisp beveled edges!
+  function buildContouredShell(uSteps, vSteps, evalPointFn, thickness = 0.011) {
+    const outPos = [], outNrm = [], outIdx = [];
+    const outerPts = [], innerPts = [];
+
+    for (let iu = 0; iu <= uSteps; iu++) {
+      const u = iu / uSteps;
+      for (let iv = 0; iv <= vSteps; iv++) {
+        const v = iv / vSteps;
+        const { x, theta, rOffset, bevelIn = 0 } = evalPointFn(u, v);
+        // Smooth chamfered bevel along outer perimeter edges so armor plates look machined & automotive-grade
+        const edge = Math.min(u, 1 - u, v, 1 - v);
+        const rimTaper = edge < 0.12 ? Math.pow(1 - edge / 0.12, 1.6) * (thickness * 0.45) : 0;
+        const baseR = sampleHeadR(x, Math.abs(theta));
+        const rOut = baseR + rOffset - rimTaper - bevelIn;
+        const rIn = Math.max(0.06, baseR + rOffset - thickness);
+
+        const c = Math.cos(theta), s = Math.sin(theta);
+        outerPts.push(new THREE.Vector3(x, rOut * c, rOut * s));
+        innerPts.push(new THREE.Vector3(x, rIn * c, rIn * s));
+      }
+    }
+
+    const row = vSteps + 1;
+    const gridCount = (uSteps + 1) * row;
+
+    // 1. SMOOTH SHARED-VERTEX OUTER SURFACE (zero faceted polygon look — liquid clearcoat automotive finish!)
+    const outerAccN = Array.from({ length: gridCount }, () => new THREE.Vector3());
+    const outerTris = [];
+    for (let iu = 0; iu < uSteps; iu++) {
+      for (let iv = 0; iv < vSteps; iv++) {
+        const i00 = iu * row + iv, i01 = i00 + 1;
+        const i10 = (iu + 1) * row + iv, i11 = i10 + 1;
+        for (const [a, b, c] of [[i00, i01, i11], [i00, i11, i10]]) {
+          let v1 = b, v2 = c;
+          const nH = outerPts[v1].clone().sub(outerPts[a]).cross(outerPts[v2].clone().sub(outerPts[a]));
+          if (nH.lengthSq() < 1e-12) continue;
+          const midY = (outerPts[a].y + outerPts[v1].y + outerPts[v2].y) / 3;
+          const midZ = (outerPts[a].z + outerPts[v1].z + outerPts[v2].z) / 3;
+          if (nH.y * midY + nH.z * midZ < 0) {
+            const tmp = v1; v1 = v2; v2 = tmp;
+            nH.negate();
+          }
+          outerAccN[a].add(nH); outerAccN[v1].add(nH); outerAccN[v2].add(nH);
+          outerTris.push([a, v1, v2]);
+        }
+      }
+    }
+    const outerBase = outPos.length / 3;
+    for (let i = 0; i < gridCount; i++) {
+      const pM = outerPts[i].clone().applyMatrix4(headToMaskLocal);
+      const nH = outerAccN[i].lengthSq() > 1e-12 ? outerAccN[i].clone().normalize() : new THREE.Vector3(0, 1, 0);
+      const nM = nH.applyMatrix3(nrmHeadToMask).normalize();
+      outPos.push(pM.x, pM.y, pM.z);
+      outNrm.push(nM.x, nM.y, nM.z);
+    }
+    for (const [a, b, c] of outerTris) {
+      outIdx.push(outerBase + a, outerBase + b, outerBase + c);
+    }
+
+    // 2. INNER BACKING & CRISP BEVELED PERIMETER WALLS
+    function pushTri(a, b, c, radialSign = 0) {
+      let v1 = b, v2 = c;
+      const nH = v1.clone().sub(a).cross(v2.clone().sub(a));
+      if (nH.lengthSq() < 1e-12) return;
+      nH.normalize();
+      if (radialSign !== 0) {
+        const midY = (a.y + v1.y + v2.y) / 3;
+        const midZ = (a.z + v1.z + v2.z) / 3;
+        if ((nH.y * midY + nH.z * midZ) * radialSign < 0) {
+          const tmp = v1; v1 = v2; v2 = tmp;
+          nH.negate();
+        }
+      }
+      const base = outPos.length / 3;
+      const nM = nH.clone().applyMatrix3(nrmHeadToMask).normalize();
+      for (const pH of [a, v1, v2]) {
+        const pM = pH.clone().applyMatrix4(headToMaskLocal);
+        outPos.push(pM.x, pM.y, pM.z);
+        outNrm.push(nM.x, nM.y, nM.z);
+      }
+      outIdx.push(base, base + 1, base + 2);
+    }
+    function pushQuad(p0, p1, p2, p3, radialSign = 0) {
+      pushTri(p0, p1, p2, radialSign);
+      pushTri(p0, p2, p3, radialSign);
+    }
+
+    for (let iu = 0; iu < uSteps; iu++) {
+      for (let iv = 0; iv < vSteps; iv++) {
+        const i00 = iu * row + iv, i01 = i00 + 1;
+        const i10 = (iu + 1) * row + iv, i11 = i10 + 1;
+        pushQuad(innerPts[i00], innerPts[i10], innerPts[i11], innerPts[i01], -1);
+      }
+    }
+    for (let iv = 0; iv < vSteps; iv++) {
+      pushQuad(innerPts[iv], innerPts[iv + 1], outerPts[iv + 1], outerPts[iv]);
+      const top = uSteps * row + iv;
+      pushQuad(outerPts[top], outerPts[top + 1], innerPts[top + 1], innerPts[top]);
+    }
+    for (let iu = 0; iu < uSteps; iu++) {
+      const l0 = iu * row, l1 = (iu + 1) * row;
+      pushQuad(outerPts[l0], outerPts[l1], innerPts[l1], innerPts[l0]);
+      const r0 = iu * row + vSteps, r1 = (iu + 1) * row + vSteps;
+      pushQuad(innerPts[r0], innerPts[r1], outerPts[r1], outerPts[r0]);
+    }
+
+    return {
+      pos: new Float32Array(outPos),
+      nrm: new Float32Array(outNrm),
+      idx: new Uint32Array(outIdx),
+    };
+  }
+
+  function mergeGeos(list) {
+    let pLen = 0, iLen = 0;
+    for (const g of list) { pLen += g.pos.length; iLen += g.idx.length; }
+    const pos = new Float32Array(pLen), nrm = new Float32Array(pLen), idx = new Uint32Array(iLen);
+    let pOff = 0, iOff = 0, vBase = 0;
+    for (const g of list) {
+      pos.set(g.pos, pOff); nrm.set(g.nrm, pOff);
+      for (let k = 0; k < g.idx.length; k++) idx[iOff + k] = g.idx[k] + vBase;
+      pOff += g.pos.length; iOff += g.idx.length; vBase += g.pos.length / 3;
+    }
+    return { pos, nrm, idx };
+  }
+
+  // --- 1. SEALED FULL-FACE DARK TITANIUM SUB-SHELL (170 deg wrap ear-to-ear, jaw to forehead -> ZERO gap anywhere!) ---
+  const darkParts = [];
+  darkParts.push(
+    buildContouredShell(
+      14,
+      24,
+      (u, v) => {
+        const theta = (v * 2 - 1) * 1.48; // -85 deg .. +85 deg (reaches cleanly behind yellow ear-pods!)
+        const absT = Math.abs(theta);
+        // Smooth sculpted silhouette following Bumblebee's jawline up toward temples & forehead crown
+        const xBot = -0.008 + Math.pow(absT / 1.48, 1.8) * 0.038;
+        const xTop = 0.242 - Math.pow(absT / 1.48, 1.5) * 0.042;
+        const x = xBot + u * (xTop - xBot);
+        // Slightly recessed around eye visor band for armored depth!
+        const inVisor = x > 0.095 && x < 0.165 && absT > 0.16 && absT < 0.92;
+        const rOffset = inVisor ? 0.012 : 0.015;
+        return { x, theta, rOffset };
+      },
+      0.012
+    )
+  );
+  // 3 Sculpted Dark Gunmetal Respirator Vent Louvers across the center mouth/chin!
+  for (const vx of [0.020, 0.038, 0.056]) {
+    darkParts.push(
+      buildContouredShell(
+        2,
+        10,
+        (u, v) => ({
+          x: vx + u * 0.011,
+          theta: (v * 2 - 1) * 0.34,
+          rOffset: 0.029 - u * 0.003,
+        }),
+        0.009
+      )
+    );
+  }
+
+  // --- 2. SCULPTED RALLY-YELLOW ARMORED FACEPLATE, FULL-WRAP CHEEKS, NOSE RIDGE, BROW HORNS & CHIN MANDIBLE ---
+  const yellowParts = [];
+
+  // 2a. Central Sculpted Nose Bridge & Forehead Crest (locks seamlessly into helmet forehead crown!)
+  yellowParts.push(
+    buildContouredShell(
+      12,
+      8,
+      (u, v) => {
+        const x = 0.068 + u * (0.246 - 0.068);
+        // Narrow sleek V-bridge between the eyes, flaring wider at top forehead crown and lower nose tip
+        const width = u < 0.35 ? 0.16 + (0.35 - u) * 0.22 : u > 0.72 ? 0.16 + (u - 0.72) * 0.55 : 0.16;
+        const theta = (v * 2 - 1) * width;
+        const crestRidge = (1 - Math.abs(v * 2 - 1)) * 0.007;
+        return { x, theta, rOffset: 0.025 + crestRidge };
+      },
+      0.013
+    )
+  );
+
+  // 2b. Full-Wrap Lower Chin & Jaw Mandible Guard (wraps -84..+84 deg straight into lower side ear-pods!)
+  yellowParts.push(
+    buildContouredShell(
+      7,
+      20,
+      (u, v) => {
+        const theta = (v * 2 - 1) * 1.46;
+        const absT = Math.abs(theta);
+        const xBot = -0.012 + Math.pow(absT / 1.46, 1.9) * 0.044;
+        // Dips down slightly across center mouth to reveal the 3 dark gunmetal respirator vents, rises high over both cheeks!
+        const cheekRise = clamp((absT - 0.32) / 0.50, 0, 1) * 0.056;
+        const xTop = 0.022 + cheekRise + (absT > 0.85 ? (absT - 0.85) * 0.025 : 0);
+        const x = xBot + u * (xTop - xBot);
+        const chinPoint = Math.max(0, 1 - absT / 0.45) * 0.008;
+        return { x, theta, rOffset: 0.026 + chinPoint };
+      },
+      0.013
+    )
+  );
+
+  // 2c. Left & Right Full-Wrap Cheek & Temple Side Armor Plates (bridges seamlessly from eye-bottom & brow ALL THE WAY BACK into yellow ear-pods & temple rails!)
+  for (const side of [-1, 1]) {
+    // Swept Cheekbone & Side-Temple Armor Shield (azimuth 22 deg -> 86 deg!)
+    yellowParts.push(
+      buildContouredShell(
+        10,
+        14,
+        (u, v) => {
+          const absT = 0.34 + v * (1.49 - 0.34); // 19.5 deg .. 85.4 deg (tucks cleanly behind yellow side ear-pod!)
+          const theta = side * absT;
+          // Front part forms sleek angled cheekplate under eye visor; rear part sweeps high up to seal the ENTIRE temple!
+          const tSide = clamp((absT - 0.65) / 0.55, 0, 1);
+          const xBot = 0.032 + Math.pow(absT / 1.49, 1.5) * 0.022;
+          const xTop = 0.095 + tSide * 0.115 - Math.max(0, absT - 1.25) * 0.04;
+          const x = xBot + u * (xTop - xBot);
+          // Smooth sculpted cheekbone flare tapering cleanly toward ear-pod
+          const flare = Math.sin(clamp(v, 0, 1) * Math.PI) * 0.005;
+          return { x, theta, rOffset: 0.025 + flare };
+        },
+        0.012
+      )
+    );
+
+    // Swept Upper Eyebrow / Helmet-Lock Hood Plate (frames top of each glowing visor eye & seals forehead-to-temple!)
+    yellowParts.push(
+      buildContouredShell(
+        7,
+        12,
+        (u, v) => {
+          const absT = 0.14 + v * (1.42 - 0.14);
+          const theta = side * absT;
+          // Fierce downward-angled Movie Bumblebee brow scowl over the eye visor!
+          const xBot = 0.148 + Math.sin(v * Math.PI * 0.72) * 0.026 - (1 - v) * 0.012;
+          const xTop = 0.244 - Math.pow(absT / 1.42, 1.6) * 0.045;
+          const x = xBot + u * (xTop - xBot);
+          return { x, theta, rOffset: 0.026 + (1 - u) * 0.004 };
+        },
+        0.012
+      )
+    );
+  }
+
+  // --- 3. DUAL FIERCE GLOWING CYAN COMBAT VISOR OPTIC LENSES (fills both recessed eye sockets crisply!) ---
+  const opticParts = [];
+  for (const side of [-1, 1]) {
+    opticParts.push(
+      buildContouredShell(
+        6,
+        10,
+        (u, v) => {
+          // Angled fierce bee-eye combat visor spanning 12 deg -> 50 deg right over Bumblebee's natural eyes!
+          const absT = 0.21 + v * (0.84 - 0.21);
+          const theta = side * absT;
+          const arch = Math.sin(v * Math.PI);
+          const xBot = 0.098 + v * 0.014 - arch * 0.006;
+          const xTop = 0.132 + v * 0.028 + arch * 0.010;
+          const x = xBot + u * (xTop - xBot);
+          // Domed armored visor lens protruding slightly out of dark titanium visor bed
+          const dome = Math.sin(u * Math.PI) * arch * 0.005;
+          return { x, theta, rOffset: 0.019 + dome };
+        },
+        0.006
+      )
+    );
+  }
+
+  const parts = [
+    { name: 'BattleMask_DarkShell', tfBoneNodeIdx: maskNodeIdx, matRole: 'darkCarbon', ...mergeGeos(darkParts) },
+    { name: 'BattleMask_YellowArmor', tfBoneNodeIdx: maskNodeIdx, matRole: 'mirrorPaint', ...mergeGeos(yellowParts) },
+    { name: 'BattleMask_CyanVisor', tfBoneNodeIdx: maskNodeIdx, matRole: 'maskVisorOptic', ...mergeGeos(opticParts) },
+  ];
+  const totTris = parts.reduce((s, p) => s + p.idx.length / 3, 0);
+  console.log(`Sculpted Full-Wrap Movie 2007 Battle Mask on Bone_mask_026 (${totTris} tris, 170deg ear-to-ear wrap + cyan visor optics!)`);
+  return parts;
+}
+
+// ============================================================================
 // 7. PACK UNIFIED HIGH-DETAIL GLB v2
 // ============================================================================
 function computeVec3MinMax(arr) {
@@ -1145,22 +1758,24 @@ function main() {
   const beeEndoImg = decodePng(extractImageBuf(bee.gltf, bee.bin, 1));
   const beeLegsImg = decodePng(extractImageBuf(bee.gltf, bee.bin, 2));
 
-  // 1. Generate 2K Camaro exterior PBR maps + 1K remastered PBR sets for Movie Bumblebee's 3 meshes
-  const tfPbr = buildTf2KPbrMaps(tfBaseImg, beeBodyImg, beeEndoImg);
-  console.log('Generating 1K Sunset-Gold + Metallic Titanium PBR maps for transplanted bumblebee.glb meshes...');
+  // 1. Evaluate `vehicle_idle01` exact bone world matrices first (used by 2K 3D-to-UV decal baker, underbody sill split & Camaro bone grafts!)
+  const tfVehWorld = evalTfAnimWorld(tf.gltf, tf.bin, 0);
+
+  // 2. Generate 2K Camaro exterior PBR maps (with flush Hood/Roof/Trunk stripes, mail-slot scoop, triangular quarter glass & license pocket!)
+  const tfPbr = buildTf2KPbrMaps(tfBaseImg, beeBodyImg, beeEndoImg, tf.gltf, tf.bin, tfVehWorld);
+  console.log('Generating 1K Rally-Yellow + Metallic Titanium PBR maps for transplanted bumblebee.glb meshes...');
   const beeBodyPbr = buildBee1KPbrSet(beeBodyImg, false);
   const beeEndoPbr = buildBee1KPbrSet(beeEndoImg, true);
   const beeLegsPbr = buildBee1KPbrSet(beeLegsImg, false);
 
-  // 2. Curved PN-Subdivide TF body split into CarExteriorPanels (always visible) + TF_Internal_Limbs (hidden once MovieBee emerges)
-  const { carExterior, internalLimbs } = subdivideAndSplitTfBody(tf.gltf, tf.bin, 0);
+  // 3. Curved PN-Subdivide TF body split into CarExteriorPanels + TF_Internal_Limbs + TF_Underbody_Tucked (for razor-flat 0% sill!)
+  const { carExterior, internalLimbs, underbodyTucked } = subdivideAndSplitTfBody(tf.gltf, tf.bin, 0, tfVehWorld);
 
-  // 3. Extract high-poly Camaro SS wheels + exterior parts (Mirrors, Bowties, Exhausts, FrontVent, Glowing Xenon Headlights & Taillights!)
+  // 4. Extract high-poly Camaro SS wheels + exterior parts (Mirrors, Bowties, Exhausts, 4 Rear Diffuser Fins, Recessed HID Headlights & Fog Lamps!)
   const camaroWheelParts = extractCamaroWheel(camaro.gltf, camaro.bin);
-  const tfVehWorld = evalTfAnimWorld(tf.gltf, tf.bin, 0); // vehicle_idle01 exact bone world matrices
   const camaroBoneGrafts = extractCamaroBoneGrafts(camaro.gltf, camaro.bin, tfVehWorld);
 
-  // 4. Retarget REAL Movie 2007 bumblebee.glb (Head+Eyes + Full Hero Endoskeleton/Arms/5-Fingered Hands/Legs/Feet!) onto TF's 86 bones!
+  // 5. Retarget REAL Movie 2007 bumblebee.glb (Head+Eyes + Full Hero Endoskeleton/Arms/5-Fingered Hands/Legs/Feet!) onto TF's 86 bones!
   const retargetedBee = buildRetargetedMovieBumblebeeMeshes(bee.gltf, bee.bin, tf.gltf, tf.bin);
 
   // 5. Assemble final GLB preserving ALL original node indices (0..109) & animation/skin bufferViews 100% intact!
@@ -1286,18 +1901,19 @@ function main() {
     caliper: {
       name: 'CamaroSS_BremboCaliper',
       doubleSided: true,
-      // Iconic Camaro SS Crimson Red Brembo brake caliper shining behind the 5 bright silver spokes!
-      pbrMetallicRoughness: { baseColorFactor: [0.92, 0.09, 0.05, 1], metallicFactor: 0.36, roughnessFactor: 0.20 },
+      // Iconic Camaro SS Golden-Yellow Brembo caliper matching Photo 3 of camaro.glb!
+      pbrMetallicRoughness: { baseColorFactor: [0.98, 0.74, 0.06, 1], metallicFactor: 0.38, roughnessFactor: 0.18 },
       extensions: { KHR_materials_clearcoat: { clearcoatFactor: 1.0, clearcoatRoughnessFactor: 0.06 } },
     },
     cap: {
       name: 'CamaroSS_ChevyCap',
       doubleSided: true,
-      pbrMetallicRoughness: { baseColorFactor: [0.98, 0.74, 0.14, 1], metallicFactor: 0.82, roughnessFactor: 0.18 },
+      pbrMetallicRoughness: { baseColorFactor: [0.98, 0.76, 0.16, 1], metallicFactor: 0.82, roughnessFactor: 0.18 },
     },
     mirrorPaint: {
       name: 'CamaroSS_MirrorPaint',
-      pbrMetallicRoughness: { baseColorFactor: [0.98, 0.58, 0.03, 1], metallicFactor: 0.38, roughnessFactor: 0.13 },
+      doubleSided: true,
+      pbrMetallicRoughness: { baseColorFactor: [0.97, 0.81, 0.07, 1], metallicFactor: 0.34, roughnessFactor: 0.12 },
       extensions: { KHR_materials_clearcoat: { clearcoatFactor: 1.0, clearcoatRoughnessFactor: 0.05 } },
     },
     mirrorGlass: {
@@ -1312,12 +1928,22 @@ function main() {
       name: 'CamaroSS_DarkGrille',
       pbrMetallicRoughness: { baseColorFactor: [0.07, 0.075, 0.085, 1], metallicFactor: 0.35, roughnessFactor: 0.42 },
     },
+    smokedHeadlight: {
+      name: 'CamaroSS_SmokedHeadlight',
+      doubleSided: true,
+      pbrMetallicRoughness: { baseColorFactor: [0.24, 0.30, 0.38, 1], metallicFactor: 0.72, roughnessFactor: 0.10 },
+      emissiveFactor: [0.32, 0.44, 0.58],
+      extensions: {
+        KHR_materials_clearcoat: { clearcoatFactor: 1.0, clearcoatRoughnessFactor: 0.04 },
+        KHR_materials_emissive_strength: { emissiveStrength: 0.72 },
+      },
+    },
     xenonGlow: {
       name: 'CamaroSS_XenonHeadlight',
       doubleSided: true,
-      pbrMetallicRoughness: { baseColorFactor: [0.9, 0.96, 1.0, 1], metallicFactor: 0.1, roughnessFactor: 0.06 },
-      emissiveFactor: [0.82, 0.93, 1.0],
-      extensions: { KHR_materials_emissive_strength: { emissiveStrength: 3.4 } },
+      pbrMetallicRoughness: { baseColorFactor: [0.74, 0.84, 0.94, 1], metallicFactor: 0.18, roughnessFactor: 0.08 },
+      emissiveFactor: [0.68, 0.82, 0.96],
+      extensions: { KHR_materials_emissive_strength: { emissiveStrength: 1.45 } },
     },
     taillightGlow: {
       name: 'CamaroSS_RedTaillight',
@@ -1326,11 +1952,23 @@ function main() {
       emissiveFactor: [1.0, 0.1, 0.05],
       extensions: { KHR_materials_emissive_strength: { emissiveStrength: 3.2 } },
     },
+    maskVisorOptic: {
+      name: 'BattleMask_VisorOptic',
+      doubleSided: true,
+      // Crisp electric-cyan armored combat visor (clear saturated cyan glow, zero white bloom washout!)
+      pbrMetallicRoughness: { baseColorFactor: [0.06, 0.54, 0.92, 1], metallicFactor: 0.25, roughnessFactor: 0.08 },
+      emissiveFactor: [0.10, 0.78, 1.0],
+      extensions: {
+        KHR_materials_clearcoat: { clearcoatFactor: 1.0, clearcoatRoughnessFactor: 0.04 },
+        KHR_materials_emissive_strength: { emissiveStrength: 1.75 },
+      },
+    },
   };
   for (const [role, def] of Object.entries(camMatDefs)) {
     camMats[role] = gltf.materials.length;
     gltf.materials.push(def);
   }
+  camMats.beeOptics = beeMatByOrigIdx[3];
 
   gltf.extensionsUsed = ['KHR_materials_clearcoat', 'KHR_materials_emissive_strength'];
   delete gltf.extensionsRequired;
@@ -1373,6 +2011,19 @@ function main() {
     rotation: gltf.nodes[107].rotation,
   });
   skinParentNode.children.push(internalNodeIdx);
+
+  // Skinned Mesh A2: `TF_Underbody_Tucked` (folded internal robot chassis pieces that hung below the 0% Camaro rocker sill;
+  // hidden while parked at 0%..4% for a 100% razor-flat Camaro profile, revealed seamlessly once transformation begins!)
+  const underbodyMeshIdx = gltf.meshes.length;
+  gltf.meshes.push({ name: 'TF_Underbody_Tucked', primitives: [makeSkinnedPrim(underbodyTucked, 0)] });
+  const underbodyNodeIdx = gltf.nodes.length;
+  gltf.nodes.push({
+    name: 'TF_Underbody_Tucked',
+    mesh: underbodyMeshIdx,
+    skin: 0,
+    rotation: gltf.nodes[107].rotation,
+  });
+  skinParentNode.children.push(underbodyNodeIdx);
 
   // Skinned Mesh B: `MovieBee_Hero_Head` (REAL Movie 2007 sculpted Head + Glowing Blue Eyes from bumblebee.glb — ALWAYS visible, hidden inside hood at 0%!)
   const headMeshIdx = gltf.meshes.length;
@@ -1431,7 +2082,7 @@ function main() {
     gltf.nodes[wb.nodeIdx].children.push(cni);
   }
 
-  // Graft all real camaro.glb exterior parts (Mirrors, Bowties, Exhausts, FrontVent, Glowing Xenon Headlights & Quad Red Taillights!) onto their animated car bones!
+  // Graft all real camaro.glb exterior parts (Mirrors, Bowties, Exhausts, 4 Rear Diffuser Fins, Recessed Headlights & Fog Lamps!) onto their animated car bones!
   for (const g of camaroBoneGrafts) {
     const mi = gltf.meshes.length;
     gltf.meshes.push({
