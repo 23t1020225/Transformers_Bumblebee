@@ -343,8 +343,12 @@ function buildTf2KPbrMaps(tfBaseImg, beeBodyImg, beeEndoImg, tfGltf, tfBin, tfVe
 
   // --- 3D-to-UV Vehicle-Space Decal Rasterizer (bakes exact camaro.glb Photos 1-4 details flush onto TF's own UV skin!) ---
   // Decal codes: 0=none, 1=clear-to-RallyYellow (erases narrower old hood stripes), 2=gloss-black racing stripe,
-  // 3=hood mail-slot dark scoop, 4=triangular rear quarter glass, 5=rear black license plate recess
+  // 3=hood mail-slot dark scoop, 4=triangular rear quarter glass, 5=rear black license plate recess, 6=unify front door glass
   const decalMask = new Uint8Array(W * H);
+  // Dedicated 2K Movie Battle Mask Visor Optic maps (baked 100% flush onto Bone_mask_026's own dark visor UV island!)
+  const maskVisorFlag = new Uint8Array(W * H); // 1 = dark visor region on Bone_mask_026
+  const maskVisorGlow = new Float32Array(W * H); // 0..1 glowing electric-blue binocular optic + iris ring intensity
+  const maskVisorHex = new Float32Array(W * H);  // 0..1 subtle micro-honeycomb tactical visor grid
   {
     const prim = tfGltf.meshes[0].primitives[0];
     const pAcc = readAccessorFlat(tfGltf, tfBin, prim.attributes.POSITION);
@@ -359,11 +363,13 @@ function buildTf2KPbrMaps(tfBaseImg, beeBodyImg, beeEndoImg, tfGltf, tfBin, tfVe
       tfVehWorld[ni].clone().multiply(new THREE.Matrix4().fromArray(ibms.data.subarray(ji * 16, ji * 16 + 16)))
     );
     const skinNrm = skinM.map((m) => new THREE.Matrix3().getNormalMatrix(m));
+    const ibmMask = new THREE.Matrix4().fromArray(ibms.data.subarray(27 * 16, 27 * 16 + 16));
 
-    // Only bake onto true exterior Camaro panels (including front doors 72/73 to unify front & rear side glass!)
-    const stripeJoints = new Set([70, 71, 72, 73, 80, 81, 82, 83, 84, 85, 11, 21, 13, 23]);
+    // Only bake onto true exterior Camaro panels (plus j0=27 original Battle Mask visor optics!)
+    const stripeJoints = new Set([27, 70, 71, 72, 73, 80, 81, 82, 83, 84, 85, 11, 21, 13, 23]);
     const vPos = new Float32Array(pAcc.count * 3);
     const vNrm = new Float32Array(pAcc.count * 3);
+    const vMaskPos = new Float32Array(pAcc.count * 3);
     const tv = new THREE.Vector3(), tn = new THREE.Vector3();
     for (let i = 0; i < pAcc.count; i++) {
       const ji = jAcc.data[i * 4];
@@ -371,6 +377,10 @@ function buildTf2KPbrMaps(tfBaseImg, beeBodyImg, beeEndoImg, tfGltf, tfBin, tfVe
       tn.set(nAcc.data[i * 3], nAcc.data[i * 3 + 1], nAcc.data[i * 3 + 2]).applyMatrix3(skinNrm[ji]).normalize();
       vPos[i * 3] = tv.x; vPos[i * 3 + 1] = tv.y; vPos[i * 3 + 2] = tv.z;
       vNrm[i * 3] = tn.x; vNrm[i * 3 + 1] = tn.y; vNrm[i * 3 + 2] = tn.z;
+      if (ji === 27) {
+        tv.set(pAcc.data[i * 3], pAcc.data[i * 3 + 1], pAcc.data[i * 3 + 2]).applyMatrix4(ibmMask);
+        vMaskPos[i * 3] = tv.x; vMaskPos[i * 3 + 1] = tv.y; vMaskPos[i * 3 + 2] = tv.z;
+      }
     }
 
     for (let t = 0; t < iAcc.data.length; t += 3) {
@@ -407,6 +417,37 @@ function buildTf2KPbrMaps(tfBaseImg, beeBodyImg, beeEndoImg, tfGltf, tfBin, tfVe
           const nz = b0 * vNrm[i0 * 3 + 2] + b1 * vNrm[i1 * 3 + 2] + b2 * vNrm[i2 * 3 + 2];
           const ax = Math.abs(wx);
           const pi = py * W + px;
+
+          // 0. Original Artist-Sculpted Battle Mask (`j0 === 27`): bake Movie 2007 glowing electric-blue
+          //    honeycomb combat visor optics 100% flush onto the mask's own dark visor UV pixels!
+          if (j0 === 27) {
+            const mx = b0 * vMaskPos[i0 * 3] + b1 * vMaskPos[i1 * 3] + b2 * vMaskPos[i2 * 3];
+            const my = b0 * vMaskPos[i0 * 3 + 1] + b1 * vMaskPos[i1 * 3 + 1] + b2 * vMaskPos[i2 * 3 + 1];
+            const mz = b0 * vMaskPos[i0 * 3 + 2] + b1 * vMaskPos[i1 * 3 + 2] + b2 * vMaskPos[i2 * 3 + 2];
+            const amz = Math.abs(mz);
+            if (mx > 0.102 && my > -0.075 && my < 0.125 && amz > 0.030 && amz < 0.118) {
+              maskVisorFlag[pi] = 1;
+              // Crisp micro-honeycomb tactical mesh across both dark smoked visor lenses
+              const hx = amz * 165;
+              const hy = my * 165;
+              const hexWave =
+                Math.abs(Math.sin(hx * Math.PI)) *
+                Math.abs(Math.sin((hy + 0.5 * Math.floor(hx)) * Math.PI));
+              maskVisorHex[pi] = hexWave < 0.24 ? 1.0 : 0.0;
+
+              // Fierce Movie 2007 Bumblebee glowing binocular electric-blue optic lens + cybernetic iris ring
+              // angled subtly upward along the V-visor sweep!
+              const dz = amz - 0.072;
+              const dy = my - (0.018 + dz * 0.42);
+              const rEye = Math.hypot(dz / 1.15, dy / 0.88);
+              // Bright pupil core + razor-sharp cybernetic iris ring + soft halo glow through smoked visor!
+              const core = Math.exp(-(rEye * rEye) / (0.0155 * 0.0155));
+              const irisRing = Math.exp(-Math.pow((rEye - 0.0245) / 0.0042, 2)) * 0.92;
+              const outerHalo = Math.exp(-(rEye * rEye) / (0.044 * 0.044)) * 0.30;
+              maskVisorGlow[pi] = Math.max(maskVisorGlow[pi], clamp(core + irisRing + outerHalo, 0, 1));
+            }
+            continue;
+          }
 
           // 1. Front Bumper Top Nose (j0 === 70): erase old TF narrow hood-stripe stub to pure Rally Yellow
           //    and paint the iconic centered horizontal black Camaro SS Mail-Slot Intake Scoop (Photo 1 & 2!)
@@ -516,18 +557,38 @@ function buildTf2KPbrMaps(tfBaseImg, beeBodyImg, beeEndoImg, tfGltf, tfBin, tfVe
       const inTaillight = ux1024 >= 542 && ux1024 <= 665 && uy1024 >= 638 && uy1024 <= 680;
       const isTaillight = dm === 0 && inTaillight && (h <= 22 || h >= 338) && s > 0.55 && v > 0.42;
       const isOrigYellow = !isTaillight && h >= 26 && h <= 66 && s >= 0.36 && v >= 0.16;
+      const isAutobotRed = maskVisorFlag[pi] === 1 && (h <= 28 || h >= 330) && s > 0.35 && v > 0.22;
+      const isMaskVisorGlass = maskVisorFlag[pi] === 1 && !isOrigYellow && !isAutobotRed && v < 0.42;
       const isUnifiedFrontGlass = dm === 6 && !isOrigYellow && !isTaillight;
       const isYellowPaint = dm === 1 || ((dm === 0 || dm === 6) && isOrigYellow);
       const isGlassOrStripe =
         dm === 2 || dm === 3 || dm === 4 || dm === 5 || isUnifiedFrontGlass || (!isYellowPaint && !isTaillight && v < 0.115 && s < 0.3);
-      const isChrome = dm === 0 && !isYellowPaint && !isTaillight && s < 0.16 && v >= 0.62;
+      const isChrome = dm === 0 && !isYellowPaint && !isTaillight && !isMaskVisorGlass && s < 0.16 && v >= 0.62;
 
       let outR = r, outG = g, outB = b;
       let ao = clamp(0.88 + (lum[pi] - blur2[pi]) * 1.4, 0.35, 1.0);
       let roughness = 0.42, metallic = 0.25, clearcoat = 0.0;
       let emR = 0, emG = 0, emB = 0, hVal = 0.6;
 
-      if (isTaillight) {
+      if (isMaskVisorGlass) {
+        // Movie 2007 Bumblebee Combat Visor: sleek dark-sapphire smoked glass + subtle micro-honeycomb grid
+        // + razor-sharp glowing electric-blue binocular optic iris & core (ZERO white blowout!)
+        const glow = maskVisorGlow[pi];
+        const hex = maskVisorHex[pi];
+        const gridLit = hex * (0.12 + glow * 0.55);
+        outR = clamp(6 + glow * 55 + gridLit * 14, 0, 255);
+        outG = clamp(16 + glow * 175 + gridLit * 65, 0, 255);
+        outB = clamp(32 + glow * 225 + gridLit * 105, 0, 255);
+        // Emissive tuned cleanly for emissiveStrength=2.6 so optics blaze crisp electric-blue/cyan without blooming white!
+        emR = clamp(Math.round(glow * 32 + hex * glow * 10), 0, 255);
+        emG = clamp(Math.round(glow * 155 + hex * (8 + glow * 35)), 0, 255);
+        emB = clamp(Math.round(glow * 235 + hex * (18 + glow * 55)), 0, 255);
+        metallic = 0.35;
+        roughness = 0.04;
+        clearcoat = 1.0;
+        ao = 1.0;
+        hVal = 0.58 + hex * 0.06;
+      } else if (isTaillight) {
         // Realistic dark ruby red Camaro quad taillights matching Photo 4!
         outR = 210; outG = 22; outB = 18; emR = 175; emG = 16; emB = 10;
         roughness = 0.1; metallic = 0.12; clearcoat = 1.0; ao = 1.0;

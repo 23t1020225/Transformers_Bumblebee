@@ -106,7 +106,9 @@ export class TransformingGlbRig {
 
   // Bind-pose transforms for built-in mask & gun
   private readonly maskBasePos = new THREE.Vector3(0.1126, 0.0213, 0);
+  private readonly maskFoldStartQuat = new THREE.Quaternion(0.707107, 0.707107, 0, 0);
   private readonly maskDeployedQuat = new THREE.Quaternion(0.707107, 0.707107, 0, 0);
+  private readonly maskOpticLight: THREE.PointLight;
   private readonly gunBasePos = new THREE.Vector3(0.193, 0, 0);
 
   // Attached plasma cannon glow / muzzle FX & world-space projectiles
@@ -270,12 +272,21 @@ export class TransformingGlbRig {
     this.rCalf = this.findBone(/^Bip001[ _]R[ _]Calf/i);
     this.rFoot = this.findBone(/^Bip001[ _]R[ _]Foot/i);
 
+    this.maskOpticLight = new THREE.PointLight(0x38d9ff, 0, 1.85, 2.0);
     if (this.maskBone) {
-      // Exact original artist-sculpted Bone_mask_026 tilted gently back (-5.7 deg around HeadLocal Z)
-      // so the brow hugs the helmet crown and curved cheeks tuck seamlessly into the yellow side ear-pods!
+      // Exact original artist-sculpted Bone_mask_026:
+      // - maskFoldStartQuat: hinged up into forehead helmet crown (-62 deg) for movie-style fold-down deploy!
+      // - maskDeployedQuat: tilted cleanly (-7.5 deg) so top brow tucks flush under helmet dome & cheeks lock into ear-pods!
       this.maskBasePos.copy(this.maskBone.position);
-      const tiltBack = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.1);
-      this.maskDeployedQuat.copy(tiltBack).multiply(this.maskBone.quaternion).normalize();
+      const baseQ = this.maskBone.quaternion.clone().normalize();
+      const foldUp = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -1.08);
+      const tiltBack = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.13);
+      this.maskFoldStartQuat.copy(foldUp).multiply(baseQ).normalize();
+      this.maskDeployedQuat.copy(tiltBack).multiply(baseQ).normalize();
+
+      // Subtle cyan optic glow right in front of the dual visor lenses when locked in Battle Mode
+      this.maskOpticLight.position.set(0.22, 0.02, 0);
+      this.maskBone.add(this.maskOpticLight);
     }
     if (this.gunBone) {
       this.gunBasePos.copy(this.gunBone.position);
@@ -650,6 +661,7 @@ export class TransformingGlbRig {
     (this.muzzleGlowCore.material as THREE.MeshBasicMaterial).color.setHex(hex);
     (this.barrelHaloRing.material as THREE.MeshBasicMaterial).color.setHex(hex);
     this.muzzleLight.color.setHex(hex);
+    this.maskOpticLight.color.setHex(hex);
     this.shockMatA.color.setHex(hex);
   }
 
@@ -766,30 +778,37 @@ export class TransformingGlbRig {
     }
     this.prevT = t;
 
-    // 4. Exact Original Artist-Sculpted Battle Mask (`Bone_mask_026`) positioned & deep-fitted across the entire face!
+    // 4. Exact Original Artist-Sculpted Battle Mask (`Bone_mask_026`) — shifted cleanly down to enclose
+    //    the entire face + movie 2-stage helmet fold-down & pneumatic lock-in animation + cyan visor ignition!
     const maskTarget = battleMask && t > 0.88 ? 1 : 0;
-    this.maskBlend += (maskTarget - this.maskBlend) * Math.min(1, dt * 11);
+    this.maskBlend += (maskTarget - this.maskBlend) * Math.min(1, dt * 8.5);
     if (this.maskBone) {
       if (this.maskBlend > 0.002) {
-        const mEased = clamp01(this.maskBlend);
-        const mPop = Math.min(1.02, easeOutBack(mEased));
-        this.maskBone.quaternion.slerp(this.maskDeployedQuat, mEased);
-        // Deep-fitted coordinates in HeadLocal space (X=up, Y=forward, Z=width):
-        // pulls cheek edges back straight into yellow ear-pods (Y=-0.028, sx=1.36) while keeping front flush & full-width (sz=1.26)!
+        const m = clamp01(this.maskBlend);
+        // Stage 1 (0 -> 0.70): hinges & slides smoothly down from forehead helmet crown over face
+        const foldP = easeInOutCubic(clamp01(m / 0.72));
+        // Stage 2 (0.65 -> 1.0): crisp pneumatic lock-in clamp backward into exact ear-pod seal!
+        const clampP = easeInOutCubic(clamp01((m - 0.62) / 0.38));
+        const lockAdvance = Math.sin(clampP * Math.PI) * 0.018; // subtle forward clearance before final snap-lock
+
+        this.maskBone.quaternion.copy(this.maskFoldStartQuat).slerp(this.maskDeployedQuat, foldP);
+        // Shifted lower (x: 0.104) so top brow tucks flush under helmet dome & curved chin covers 100% of jaw!
         this.maskBone.position.set(
-          THREE.MathUtils.lerp(this.maskBasePos.x, 0.125, mEased),
-          THREE.MathUtils.lerp(-0.045, -0.028, mEased),
+          THREE.MathUtils.lerp(0.21, 0.104, foldP),
+          THREE.MathUtils.lerp(-0.048, -0.032, foldP) + lockAdvance,
           0
         );
-        const sFactor = Math.min(1.02, mPop);
-        this.maskBone.scale.set(
-          THREE.MathUtils.lerp(0.05, 1.36 * sFactor, mEased),
-          THREE.MathUtils.lerp(0.05, 0.88 * sFactor, mEased),
-          THREE.MathUtils.lerp(0.05, 1.26 * sFactor, mEased)
-        );
+        const sPop = THREE.MathUtils.lerp(0.22, 1.0, Math.min(1.015, easeOutBack(foldP)));
+        this.maskBone.scale.set(1.38 * sPop, 0.9 * sPop, 1.25 * sPop);
+
+        // Electric-cyan visor power-up flare right as the mask locks shut!
+        const flare = Math.sin(clampP * Math.PI) * 1.1;
+        const idlePulse = 0.85 + Math.sin(elapsed * 3.2) * 0.15;
+        this.maskOpticLight.intensity = clampP > 0.02 ? (0.95 * clampP * idlePulse + flare) : 0;
       } else {
         // Keep stowed mask tucked invisibly inside helmet when disabled
         this.maskBone.scale.setScalar(0.001);
+        this.maskOpticLight.intensity = 0;
       }
     }
 
