@@ -6,6 +6,26 @@ import { sliceCarBodyIntoPanels, type SlicedCarPanel } from './carPanelSlicer';
 
 export type ModelSlot = 'car' | 'robot';
 
+export interface GlbFileEntry {
+  file: File;
+  relativePath?: string;
+}
+
+export interface GlbBundleSource {
+  mainFile: File;
+  mainPath?: string;
+  companionFiles?: GlbFileEntry[];
+}
+
+export type GlbSource = File | string | GlbBundleSource;
+
+export class ModelLoadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ModelLoadError';
+  }
+}
+
 export type CarPartRole =
   | 'doorL'
   | 'doorR'
@@ -52,6 +72,8 @@ export interface LoadedGlbAsset {
   parts: MeshTransformMeta[];
   carNodes: CarRigNodeMeta[];
   slicedPanels: SlicedCarPanel[];
+  slicedPanelsGroup: THREE.Group | null;
+  slicedSourceMeshes: THREE.Mesh[];
   bones: Map<string, RiggedBoneMeta>;
   eyeMaterials: THREE.MeshStandardMaterial[];
   materials: THREE.Material[];
@@ -188,51 +210,358 @@ function harvestCarNodes(rawScene: THREE.Object3D): CarRigNodeMeta[] {
   return result;
 }
 
-export async function loadGlbAsset(
-  source: File | string,
-  slot: ModelSlot
-): Promise<LoadedGlbAsset> {
-  const isFile = typeof source !== 'string';
-  const fileName = isFile ? source.name : source.split('/').pop() || `${slot}.glb`;
-  const url = isFile ? URL.createObjectURL(source) : source;
+function safeDecodeUri(uri: string): string {
+  try {
+    return decodeURIComponent(uri);
+  } catch {
+    return uri;
+  }
+}
+
+function normalizeRelPath(raw: string): string {
+  const cleaned = safeDecodeUri(raw).split(/[?#]/)[0].replace(/\\/g, '/');
+  const parts = cleaned.split('/');
+  const out: string[] = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (out.length > 0 && out[out.length - 1] !== '..') out.pop();
+      else out.push('..');
+    } else {
+      out.push(part);
+    }
+  }
+  return out.join('/');
+}
+
+function getDirPath(filePath: string): string {
+  const norm = normalizeRelPath(filePath);
+  const idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.slice(0, idx) : '';
+}
+
+function getBaseName(filePath: string): string {
+  const norm = normalizeRelPath(filePath);
+  const idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
+function isExternalRelativeUri(uri: unknown): uri is string {
+  if (typeof uri !== 'string') return false;
+  const trimmed = uri.trim();
+  if (!trimmed) return false;
+  return !/^(data:|https?:|blob:)/i.test(trimmed);
+}
+
+function isBundleSource(source: GlbSource): source is GlbBundleSource {
+  return typeof source !== 'string' && !(source instanceof File);
+}
+
+function isFiniteVec3(v: THREE.Vector3): boolean {
+  return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
+}
+
+function isEffectivelyVisible(obj: THREE.Object3D, stopAt: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (!cur.visible) return false;
+    if (cur === stopAt) break;
+    cur = cur.parent;
+  }
+  return true;
+}
+
+function disposeObjectTree(root: THREE.Object3D): void {
+  const disposedGeos = new Set<THREE.BufferGeometry>();
+  const disposedMats = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    if (!(obj as THREE.Mesh).isMesh) return;
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+      disposedGeos.add(mesh.geometry);
+      mesh.geometry.dispose();
+    }
+    const mList = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mList) {
+      if (m && !disposedMats.has(m)) {
+        disposedMats.add(m);
+        m.dispose();
+      }
+    }
+  });
+}
+
+function validateRenderableScene(
+  rawScene: THREE.Object3D | null | undefined,
+  slot: ModelSlot,
+  fileName: string
+): { box: THREE.Box3; size: THREE.Vector3 } {
+  if (!rawScene) {
+    throw new ModelLoadError(`Mô hình ${fileName} không có scene hợp lệ.`);
+  }
+
+  rawScene.updateMatrixWorld(true);
+  let renderableMeshCount = 0;
+  const box = new THREE.Box3();
+  const meshBox = new THREE.Box3();
+
+  rawScene.traverse((obj) => {
+    if (!(obj as THREE.Mesh).isMesh) return;
+    if (!isEffectivelyVisible(obj, rawScene)) return;
+    const mesh = obj as THREE.Mesh;
+    const geo = mesh.geometry;
+    if (!geo) return;
+    const posAttr = geo.getAttribute('position');
+    if (!posAttr || posAttr.count === 0) return;
+    const idxAttr = geo.getIndex();
+    if (idxAttr && idxAttr.count === 0) return;
+
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const hasVisibleMat = mats.some((m) => m && m.visible !== false);
+    if (!hasVisibleMat) return;
+
+    geo.computeBoundingBox();
+    if (!geo.boundingBox || geo.boundingBox.isEmpty()) return;
+    if (!isFiniteVec3(geo.boundingBox.min) || !isFiniteVec3(geo.boundingBox.max)) {
+      throw new ModelLoadError(`Mô hình ${fileName} chứa tọa độ không hợp lệ (NaN/Infinity).`);
+    }
+
+    meshBox.copy(geo.boundingBox).applyMatrix4(mesh.matrixWorld);
+    if (!meshBox.isEmpty() && isFiniteVec3(meshBox.min) && isFiniteVec3(meshBox.max)) {
+      box.union(meshBox);
+      renderableMeshCount++;
+    }
+  });
+
+  if (renderableMeshCount === 0 || box.isEmpty() || !isFiniteVec3(box.min) || !isFiniteVec3(box.max)) {
+    throw new ModelLoadError(
+      `Mô hình ${fileName} rỗng hoặc không có mesh hiển thị được (bounding box không hợp lệ).`
+    );
+  }
+
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  const maxDim = Math.max(size.x, size.y, size.z);
+  const axisDim = slot === 'car' ? Math.max(size.x, size.z) : size.y;
+  if (!isFiniteVec3(size) || maxDim <= 1e-5 || axisDim <= 1e-5) {
+    throw new ModelLoadError(
+      `Mô hình ${fileName} có kích thước không hợp lệ (${size.x.toFixed(4)} × ${size.y.toFixed(4)} × ${size.z.toFixed(4)}).`
+    );
+  }
+
+  return { box, size };
+}
+
+async function loadGltfWithExternalCheck(
+  mainFile: File,
+  mainPath: string,
+  companionFiles: GlbFileEntry[]
+): Promise<Awaited<ReturnType<GLTFLoader['loadAsync']>>> {
+  const fileName = mainFile.name;
+  const createdUrls: string[] = [];
 
   try {
-    const gltf = await loader.loadAsync(url);
-    const wrapper = new THREE.Group();
-    const modelRoot = new THREE.Group();
-    wrapper.add(modelRoot);
+    const mainUrl = URL.createObjectURL(mainFile);
+    createdUrls.push(mainUrl);
 
-    const rawScene = gltf.scene;
-    modelRoot.add(rawScene);
+    if (!/\.gltf$/i.test(fileName)) {
+      return await loader.loadAsync(mainUrl);
+    }
 
+    let parsed: {
+      buffers?: Array<{ uri?: unknown }>;
+      images?: Array<{ uri?: unknown }>;
+    };
+    try {
+      parsed = JSON.parse(await mainFile.text());
+    } catch {
+      throw new ModelLoadError(`File ${fileName} không phải định dạng .gltf JSON hợp lệ.`);
+    }
+
+    const externalUris: string[] = [];
+    const seenRawUris = new Set<string>();
+    const collectUri = (uri: unknown) => {
+      if (!isExternalRelativeUri(uri)) return;
+      const trimmed = uri.trim();
+      if (seenRawUris.has(trimmed)) return;
+      seenRawUris.add(trimmed);
+      externalUris.push(trimmed);
+    };
+    for (const buf of parsed.buffers ?? []) collectUri(buf?.uri);
+    for (const img of parsed.images ?? []) collectUri(img?.uri);
+
+    // Self-contained .gltf (no external .bin or texture image references) -> existing loader path!
+    if (externalUris.length === 0) {
+      return await loader.loadAsync(mainUrl);
+    }
+
+    // Build lookup tables for companion files (.bin + textures)
+    const normalizedEntries = companionFiles.map((entry) => {
+      const rel = normalizeRelPath(entry.relativePath || entry.file.webkitRelativePath || entry.file.name);
+      return {
+        file: entry.file,
+        relLower: rel.toLowerCase(),
+        baseLower: getBaseName(rel).toLowerCase(),
+      };
+    });
+
+    const mainDir = getDirPath(mainPath || mainFile.webkitRelativePath || mainFile.name);
+    const findCompanion = (uri: string): File | null => {
+      const normUri = normalizeRelPath(uri).toLowerCase();
+      const resolvedFromMain = normalizeRelPath(mainDir ? `${mainDir}/${uri}` : uri).toLowerCase();
+      const base = getBaseName(uri).toLowerCase();
+
+      // 1. Exact relative path from .gltf folder
+      for (const e of normalizedEntries) {
+        if (e.relLower === resolvedFromMain || e.relLower === normUri) return e.file;
+      }
+      // 2. Suffix path match (e.g. "textures/albedo.png" inside dropped root folder "mycar/textures/albedo.png")
+      if (normUri) {
+        const suffix = `/${normUri}`;
+        for (const e of normalizedEntries) {
+          if (e.relLower.endsWith(suffix)) return e.file;
+        }
+      }
+      // 3. Basename fallback (supports flat multi-file <input multiple> selection!)
+      for (const e of normalizedEntries) {
+        if (e.baseLower === base) return e.file;
+      }
+      return null;
+    };
+
+    const missingFiles: string[] = [];
+    const fileToBlobUrl = new Map<File, string>();
+    const exactUrlMap = new Map<string, string>();
+    const relPathMap = new Map<string, string>();
+    const baseNameMap = new Map<string, string>();
+    const baseUrl = THREE.LoaderUtils.extractUrlBase(mainUrl);
+
+    for (const uri of externalUris) {
+      const matched = findCompanion(uri);
+      if (!matched) {
+        missingFiles.push(safeDecodeUri(uri));
+        continue;
+      }
+      let blobUrl = fileToBlobUrl.get(matched);
+      if (!blobUrl) {
+        blobUrl = URL.createObjectURL(matched);
+        fileToBlobUrl.set(matched, blobUrl);
+        createdUrls.push(blobUrl);
+      }
+
+      const decoded = safeDecodeUri(uri);
+      const norm = normalizeRelPath(decoded).toLowerCase();
+      const base = getBaseName(decoded).toLowerCase();
+
+      exactUrlMap.set(uri, blobUrl);
+      exactUrlMap.set(decoded, blobUrl);
+      exactUrlMap.set(THREE.LoaderUtils.resolveURL(uri, baseUrl), blobUrl);
+      exactUrlMap.set(THREE.LoaderUtils.resolveURL(decoded, baseUrl), blobUrl);
+      if (norm) relPathMap.set(norm, blobUrl);
+      if (base && !baseNameMap.has(base)) baseNameMap.set(base, blobUrl);
+    }
+
+    if (missingFiles.length > 0) {
+      throw new ModelLoadError(
+        `Thiếu file đi kèm cho ${fileName}: ${missingFiles.join(', ')} — vui lòng chọn hoặc kéo thả cùng file .bin và ảnh texture.`
+      );
+    }
+
+    const manager = new THREE.LoadingManager();
+    manager.setURLModifier((requestedUrl: string) => {
+      if (requestedUrl === mainUrl) return mainUrl;
+      const direct = exactUrlMap.get(requestedUrl);
+      if (direct) return direct;
+
+      const stripped = requestedUrl.startsWith(baseUrl)
+        ? requestedUrl.slice(baseUrl.length)
+        : requestedUrl;
+      const norm = normalizeRelPath(stripped).toLowerCase();
+      const byRel = relPathMap.get(norm);
+      if (byRel) return byRel;
+
+      const byBase = baseNameMap.get(getBaseName(stripped).toLowerCase());
+      if (byBase) return byBase;
+
+      return requestedUrl;
+    });
+
+    const bundleLoader = new GLTFLoader(manager);
+    bundleLoader.setDRACOLoader(draco);
+    bundleLoader.setMeshoptDecoder(MeshoptDecoder);
+    return await bundleLoader.loadAsync(mainUrl);
+  } finally {
+    for (const u of createdUrls) {
+      URL.revokeObjectURL(u);
+    }
+  }
+}
+
+export async function loadGlbAsset(
+  source: GlbSource,
+  slot: ModelSlot
+): Promise<LoadedGlbAsset> {
+  const isUrl = typeof source === 'string';
+  const fileName = isUrl
+    ? source.split('/').pop() || `${slot}.glb`
+    : isBundleSource(source)
+      ? source.mainFile.name
+      : source.name;
+
+  const gltf = isUrl
+    ? await loader.loadAsync(source)
+    : isBundleSource(source)
+      ? await loadGltfWithExternalCheck(
+          source.mainFile,
+          source.mainPath || source.mainFile.webkitRelativePath || source.mainFile.name,
+          source.companionFiles ?? []
+        )
+      : await loadGltfWithExternalCheck(
+          source,
+          source.webkitRelativePath || source.name,
+          []
+        );
+
+  const wrapper = new THREE.Group();
+  const modelRoot = new THREE.Group();
+  wrapper.add(modelRoot);
+
+  const rawScene = gltf.scene;
+  if (!rawScene) {
+    throw new ModelLoadError(`Mô hình ${fileName} không có scene hợp lệ.`);
+  }
+  modelRoot.add(rawScene);
+
+  try {
     stripBakedFloorPlanes(rawScene);
 
-    rawScene.updateMatrixWorld(true);
-    const rawBox = new THREE.Box3().setFromObject(rawScene);
-    const rawSize = new THREE.Vector3();
-    rawBox.getSize(rawSize);
+    // Validate visible renderable meshes & finite non-empty bounding box BEFORE centering/grounding!
+    let { box: rawBox, size: rawSize } = validateRenderableScene(rawScene, slot, fileName);
 
     let autoYaw = 0;
     if (slot === 'car' && rawSize.x > rawSize.z * 1.18) {
       rawScene.rotation.y = Math.PI / 2;
-      rawScene.updateMatrixWorld(true);
-      rawBox.setFromObject(rawScene);
-      rawBox.getSize(rawSize);
+      const rotated = validateRenderableScene(rawScene, slot, fileName);
+      rawBox = rotated.box;
+      rawSize = rotated.size;
       autoYaw = 1;
     }
 
     const targetScale =
       slot === 'car'
-        ? 4.75 / Math.max(rawSize.z, rawSize.x, 0.001)
-        : 4.28 / Math.max(rawSize.y, 0.001);
+        ? 4.75 / Math.max(rawSize.z, rawSize.x)
+        : 4.28 / rawSize.y;
+    if (!Number.isFinite(targetScale) || targetScale <= 0) {
+      throw new ModelLoadError(`Mô hình ${fileName} có tỷ lệ kích thước không hợp lệ.`);
+    }
     rawScene.scale.multiplyScalar(targetScale);
 
-    rawScene.updateMatrixWorld(true);
-    const scaledBox = new THREE.Box3().setFromObject(rawScene);
+    const { box: scaledBox, size: scaledSize } = validateRenderableScene(rawScene, slot, fileName);
     const scaledCenter = new THREE.Vector3();
-    const scaledSize = new THREE.Vector3();
     scaledBox.getCenter(scaledCenter);
-    scaledBox.getSize(scaledSize);
+    if (!isFiniteVec3(scaledCenter)) {
+      throw new ModelLoadError(`Mô hình ${fileName} có tâm bounding box không hợp lệ.`);
+    }
 
     rawScene.position.x -= scaledCenter.x;
     rawScene.position.z -= scaledCenter.z;
@@ -245,6 +574,8 @@ export async function loadGlbAsset(
     // (split hood L/R, split bumper L/R, front fenders L/R, roof backpack, split rear legs L/R, chassis)
     // while keeping already-separate real Doors & 4 Wheels untouched!
     let slicedPanels: SlicedCarPanel[] = [];
+    let slicedPanelsGroup: THREE.Group | null = null;
+    let slicedSourceMeshes: THREE.Mesh[] = [];
     if (slot === 'car') {
       const preserved = new Set<THREE.Object3D>();
       for (const cn of carNodes) {
@@ -262,6 +593,8 @@ export async function loadGlbAsset(
       const sliced = sliceCarBodyIntoPanels(modelRoot, preserved);
       modelRoot.add(sliced.panelsGroup);
       slicedPanels = sliced.panels;
+      slicedPanelsGroup = sliced.panelsGroup;
+      slicedSourceMeshes = sliced.sourceMeshes;
     }
 
     const parts: MeshTransformMeta[] = [];
@@ -395,14 +728,7 @@ export async function loadGlbAsset(
 
     function dispose() {
       mixer?.stopAllAction();
-      rawScene.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) {
-          const mesh = obj as THREE.Mesh;
-          mesh.geometry?.dispose();
-          const mList = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          mList.forEach((m) => m?.dispose());
-        }
-      });
+      disposeObjectTree(modelRoot);
     }
 
     return {
@@ -413,6 +739,8 @@ export async function loadGlbAsset(
       parts,
       carNodes,
       slicedPanels,
+      slicedPanelsGroup,
+      slicedSourceMeshes,
       bones,
       eyeMaterials,
       materials: Array.from(matSet),
@@ -425,8 +753,9 @@ export async function loadGlbAsset(
       setScanMode,
       dispose,
     };
-  } finally {
-    if (isFile) URL.revokeObjectURL(url);
+  } catch (err) {
+    disposeObjectTree(modelRoot);
+    throw err;
   }
 }
 

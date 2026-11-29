@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { LoadedGlbAsset, ModelSlot, RiggedBoneMeta } from './glbLoader';
+import { setCarPanelSliceMode } from './carPanelSlicer';
 import type { TransformerMaterials } from './materials';
 import { createCurvedArmorBlade, createHydraulicPiston, makeCylinder, makeRoundedBox } from './geometryUtils';
 
@@ -261,7 +262,7 @@ export class DualGlbTransformerEngine {
       if (scanMode) asset.setScanMode(true);
     }
 
-    this.singleAnimatedMode = false;
+    this.setSingleAnimatedMode(false);
   }
 
   public getAsset(slot: ModelSlot): LoadedGlbAsset | null {
@@ -277,7 +278,49 @@ export class DualGlbTransformerEngine {
   }
 
   public setSingleAnimatedMode(enabled: boolean) {
+    const wasEnabled = this.singleAnimatedMode;
     this.singleAnimatedMode = enabled;
+
+    if (this.carAsset) {
+      if (enabled) {
+        // Reset procedural/sliced transforms ONCE on entering embedded-animation mode,
+        // then show original animated meshes & hide static sliced panels!
+        this.resetAssetParts(this.carAsset);
+        setCarPanelSliceMode(
+          this.carAsset.slicedPanelsGroup,
+          this.carAsset.slicedSourceMeshes,
+          false
+        );
+        if (this.carAsset.mixer) {
+          this.carAsset.mixer.setTime(0);
+        }
+      } else {
+        if (wasEnabled && this.carAsset.mixer) {
+          this.carAsset.mixer.setTime(0);
+        }
+        this.resetAssetParts(this.carAsset);
+        // Restore sliced panels & hide original monolithic car body for panel-splitting transformation!
+        setCarPanelSliceMode(
+          this.carAsset.slicedPanelsGroup,
+          this.carAsset.slicedSourceMeshes,
+          true
+        );
+      }
+    }
+
+    if (this.robotAsset) {
+      if (enabled) {
+        this.resetAssetParts(this.robotAsset);
+        if (this.robotAsset.mixer) {
+          this.robotAsset.mixer.setTime(0);
+        }
+      } else if (wasEnabled) {
+        if (this.robotAsset.mixer) {
+          this.robotAsset.mixer.setTime(0);
+        }
+        this.resetAssetParts(this.robotAsset);
+      }
+    }
   }
 
   public isSingleAnimatedMode(): boolean {
@@ -360,6 +403,12 @@ export class DualGlbTransformerEngine {
     asset.wrapper.rotation.x = 0;
     asset.wrapper.rotation.z = 0;
     asset.wrapper.scale.set(1, 1, 1);
+    for (const p of asset.parts) {
+      p.mesh.position.copy(p.basePos);
+      p.mesh.quaternion.copy(p.baseQuat);
+      p.mesh.scale.copy(p.baseScale);
+      p.mesh.visible = true;
+    }
     for (const n of asset.carNodes) {
       n.node.position.copy(n.basePos);
       n.node.quaternion.copy(n.baseQuat);
@@ -393,6 +442,7 @@ export class DualGlbTransformerEngine {
    * - Real Rear Wheels RL/RR -> Fold down with the rear legs into his calves/ankles!
    */
   private updateCarMovieTransform(asset: LoadedGlbAsset, t: number, elapsed: number) {
+    setCarPanelSliceMode(asset.slicedPanelsGroup, asset.slicedSourceMeshes, true);
     if (t >= 0.58) {
       asset.wrapper.visible = false;
       return;
@@ -971,7 +1021,9 @@ export class DualGlbTransformerEngine {
     if (this.singleAnimatedMode) {
       const single = this.carAsset || this.robotAsset;
       if (single && single.mixer) {
-        this.resetAssetParts(single);
+        if (single.slot === 'car') {
+          setCarPanelSliceMode(single.slicedPanelsGroup, single.slicedSourceMeshes, false);
+        }
         single.wrapper.visible = true;
         single.mixer.setTime(clamp01(t) * single.clipDuration * 0.999);
       }

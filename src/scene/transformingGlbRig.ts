@@ -284,8 +284,8 @@ export class TransformingGlbRig {
       this.maskFoldStartQuat.copy(foldUp).multiply(baseQ).normalize();
       this.maskDeployedQuat.copy(tiltBack).multiply(baseQ).normalize();
 
-      // Subtle cyan optic glow right in front of the dual visor lenses when locked in Battle Mode
-      this.maskOpticLight.position.set(0.22, 0.02, 0);
+      // Subtle cyan optic light well in front of visor so it casts a gentle combat glow without washing out the yellow nose bridge
+      this.maskOpticLight.position.set(0.42, 0.01, 0);
       this.maskBone.add(this.maskOpticLight);
     }
     if (this.gunBone) {
@@ -801,10 +801,10 @@ export class TransformingGlbRig {
         const sPop = THREE.MathUtils.lerp(0.22, 1.0, Math.min(1.015, easeOutBack(foldP)));
         this.maskBone.scale.set(1.38 * sPop, 0.9 * sPop, 1.25 * sPop);
 
-        // Electric-cyan visor power-up flare right as the mask locks shut!
-        const flare = Math.sin(clampP * Math.PI) * 1.1;
-        const idlePulse = 0.85 + Math.sin(elapsed * 3.2) * 0.15;
-        this.maskOpticLight.intensity = clampP > 0.02 ? (0.95 * clampP * idlePulse + flare) : 0;
+        // Subtle electric-cyan visor ignition flare on lock-in, settling into a clean non-glaring glow
+        const flare = Math.sin(clampP * Math.PI) * 0.55;
+        const idlePulse = 0.88 + Math.sin(elapsed * 3.2) * 0.12;
+        this.maskOpticLight.intensity = clampP > 0.02 ? (0.26 * clampP * idlePulse + flare) : 0;
       } else {
         // Keep stowed mask tucked invisibly inside helmet when disabled
         this.maskBone.scale.setScalar(0.001);

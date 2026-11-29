@@ -15,7 +15,14 @@ import {
 import { createHangarEnvironment } from './scene/environment';
 import { createTransformerRig } from './scene/transformerRig';
 import { TransformersAudioEngine } from './scene/audioEngine';
-import { loadGlbAsset, probeModelUrl, type ModelSlot } from './scene/glbLoader';
+import {
+  loadGlbAsset,
+  ModelLoadError,
+  probeModelUrl,
+  type GlbFileEntry,
+  type GlbSource,
+  type ModelSlot,
+} from './scene/glbLoader';
 import { DualGlbTransformerEngine } from './scene/dualGlbEngine';
 import { TransformingGlbRig } from './scene/transformingGlbRig';
 
@@ -155,6 +162,20 @@ function isMovieRigActive(): boolean {
   return Boolean(movieRig) && !dualEngine.hasAnyAsset();
 }
 
+function supportsBlaster(): boolean {
+  if (isMovieRigActive()) return true;
+  if (dualEngine.isSingleAnimatedMode()) return false;
+  return !dualEngine.getAsset('robot') || dualEngine.hasRiggedRobotBones();
+}
+
+function canFireBlasterNow(): boolean {
+  return blasterMode && transformT >= 0.88 && supportsBlaster();
+}
+
+// Per-slot monotonic request counters & user-ownership flags so stale/auto loads never overwrite newer user actions!
+const slotRequestSeq: Record<ModelSlot, number> = { car: 0, robot: 0 };
+const slotUserControlled: Record<ModelSlot, boolean> = { car: false, robot: false };
+
 function showToast(message: string) {
   toastEl.textContent = message;
   toastEl.classList.remove('hidden');
@@ -275,16 +296,13 @@ function syncHud() {
 
   const supportsMask =
     movieActive || (!dualEngine.getAsset('robot') && !dualEngine.isSingleAnimatedMode());
-  const supportsBlaster =
-    movieActive ||
-    (!dualEngine.getAsset('robot') && !dualEngine.isSingleAnimatedMode()) ||
-    dualEngine.hasRiggedRobotBones();
+  const canBlaster = supportsBlaster();
 
   btnMask.classList.toggle('active', battleMask && supportsMask);
   btnMask.setAttribute('aria-pressed', String(battleMask && supportsMask));
-  btnBlaster.classList.toggle('active', blasterMode && supportsBlaster);
-  btnBlaster.setAttribute('aria-pressed', String(blasterMode && supportsBlaster));
-  btnFire.classList.toggle('hidden', !blasterMode || transformT < 0.88 || !supportsBlaster);
+  btnBlaster.classList.toggle('active', blasterMode && canBlaster);
+  btnBlaster.setAttribute('aria-pressed', String(blasterMode && canBlaster));
+  btnFire.classList.toggle('hidden', !canFireBlasterNow());
 
   syncDualGlbDrawer();
 }
@@ -319,22 +337,47 @@ function setDrawerOpen(open: boolean) {
   btnGlbDrawer.classList.toggle('active', open);
 }
 
-// --- Load Custom GLB Into Specific Slot (Car or Robot) ---
-async function assignGlbToSlot(source: File | string, slot: ModelSlot, silent = false) {
-  const displayName = typeof source === 'string' ? source.split('/').pop() || slot : source.name;
-  if (typeof source !== 'string' && !/\.(glb|gltf)$/i.test(source.name)) {
-    showToast('Vui lòng chọn file định dạng .glb hoặc .gltf');
+function getSourceDisplayName(source: GlbSource, slot: ModelSlot): string {
+  if (typeof source === 'string') return source.split('/').pop() || slot;
+  return source instanceof File ? source.name : source.mainFile.name;
+}
+
+// --- Load Custom GLB/glTF Into Specific Slot (Car or Robot) ---
+async function assignGlbToSlot(source: GlbSource, slot: ModelSlot, isAutoLoad = false) {
+  const displayName = getSourceDisplayName(source, slot);
+  if (typeof source !== 'string' && !/\.(glb|gltf)$/i.test(displayName)) {
+    if (!isAutoLoad) {
+      showToast('Vui lòng chọn file định dạng .glb hoặc .gltf');
+    }
     return;
   }
-  if (!silent) {
+
+  // Auto-load must always yield to user-selected or user-cleared slots (even if auto-load starts later!)
+  if (isAutoLoad && slotUserControlled[slot]) {
+    return;
+  }
+
+  if (!isAutoLoad) {
+    slotUserControlled[slot] = true;
+  }
+  const reqId = ++slotRequestSeq[slot];
+
+  if (!isAutoLoad) {
     showToast(`Đang nạp ${displayName} vào slot ${slot === 'car' ? 'Xe (0%)' : 'Robot (100%)'}...`);
   }
 
   try {
     const asset = await loadGlbAsset(source, slot);
+
+    // Discard stale or superseded loads (e.g., newer file selected, slot cleared, or auto-load superseded by user!)
+    if (reqId !== slotRequestSeq[slot] || (isAutoLoad && slotUserControlled[slot])) {
+      asset.dispose();
+      return;
+    }
+
     dualEngine.setAsset(slot, asset, scanMode);
 
-    if (!silent) {
+    if (!isAutoLoad) {
       isAnimating = false;
       transformT = slot === 'car' ? 0 : 1;
       if (cameraMode === 'cinematic') userControllingCamera = false;
@@ -342,9 +385,17 @@ async function assignGlbToSlot(source: File | string, slot: ModelSlot, silent = 
     }
     syncHud();
   } catch (err) {
+    // Ignore errors from superseded/cancelled requests
+    if (reqId !== slotRequestSeq[slot] || (isAutoLoad && slotUserControlled[slot])) {
+      return;
+    }
     console.error(err);
-    if (!silent) {
-      showToast(`Không thể đọc file ${displayName}. Hãy dùng định dạng .glb chuẩn từ Sketchfab/Blender.`);
+    if (!isAutoLoad) {
+      const msg =
+        err instanceof ModelLoadError
+          ? err.message
+          : `Không thể đọc file ${displayName}. Hãy dùng định dạng .glb/.gltf hợp lệ từ Sketchfab/Blender.`;
+      showToast(msg);
     }
   }
 }
@@ -367,21 +418,23 @@ async function autoLoadLocalModels() {
       movieRig.setScanMode(scanMode);
       scene.add(movieRig.root);
       syncHud();
-      showToast('Đã nạp Bumblebee biến hình chuẩn phim (1 khung xương 86 khớp cơ khí)!');
+      if (isMovieRigActive()) {
+        showToast('Đã nạp Bumblebee biến hình chuẩn phim (1 khung xương 86 khớp cơ khí)!');
+      }
       return;
     } catch (err) {
       console.error('Failed to load unified transforming GLB:', err);
     }
   }
 
-  // Fallback to dual GLBs if unified transforming model is absent
+  // Fallback to dual GLBs if unified transforming model is absent (each slot independently yields to user actions)
   const [hasCar, hasBot] = await Promise.all([
-    probeModelUrl(camaroModelUrl),
-    probeModelUrl(robotModelUrl),
+    slotUserControlled.car ? Promise.resolve(false) : probeModelUrl(camaroModelUrl),
+    slotUserControlled.robot ? Promise.resolve(false) : probeModelUrl(robotModelUrl),
   ]);
   const tasks: Promise<void>[] = [];
-  if (hasCar) tasks.push(assignGlbToSlot(camaroModelUrl, 'car', true));
-  if (hasBot) tasks.push(assignGlbToSlot(robotModelUrl, 'robot', true));
+  if (hasCar && !slotUserControlled.car) tasks.push(assignGlbToSlot(camaroModelUrl, 'car', true));
+  if (hasBot && !slotUserControlled.robot) tasks.push(assignGlbToSlot(robotModelUrl, 'robot', true));
   await Promise.all(tasks);
   syncHud();
 }
@@ -409,15 +462,44 @@ btnCloseDrawer.addEventListener('click', () => {
   setDrawerOpen(false);
 });
 
+function makeGlbSourceFromEntries(
+  target: GlbFileEntry,
+  allEntries: GlbFileEntry[]
+): GlbSource {
+  if (/\.gltf$/i.test(target.file.name)) {
+    return {
+      mainFile: target.file,
+      mainPath: target.relativePath || target.file.webkitRelativePath || target.file.name,
+      companionFiles: allEntries,
+    };
+  }
+  return target.file;
+}
+
+function handleSlotInputFiles(files: FileList | null, slot: ModelSlot) {
+  const allEntries: GlbFileEntry[] = Array.from(files ?? []).map((file) => ({
+    file,
+    relativePath: file.webkitRelativePath || file.name,
+  }));
+  if (allEntries.length === 0) return;
+
+  const modelEntries = allEntries.filter((e) => /\.(glb|gltf)$/i.test(e.file.name));
+  if (modelEntries.length === 0) {
+    showToast('Vui lòng chọn file định dạng .glb hoặc .gltf (có thể chọn kèm .bin và ảnh texture)');
+    return;
+  }
+
+  const latest = modelEntries[modelEntries.length - 1];
+  void assignGlbToSlot(makeGlbSourceFromEntries(latest, allEntries), slot);
+}
+
 inputGlbCar.addEventListener('change', () => {
-  const f = inputGlbCar.files?.[0];
-  if (f) void assignGlbToSlot(f, 'car');
+  handleSlotInputFiles(inputGlbCar.files, 'car');
   inputGlbCar.value = '';
 });
 
 inputGlbRobot.addEventListener('change', () => {
-  const f = inputGlbRobot.files?.[0];
-  if (f) void assignGlbToSlot(f, 'robot');
+  handleSlotInputFiles(inputGlbRobot.files, 'robot');
   inputGlbRobot.value = '';
 });
 
@@ -441,6 +523,8 @@ btnRotRobot.addEventListener('click', () => {
 
 btnClearCar.addEventListener('click', () => {
   audio.playUiClick();
+  slotUserControlled.car = true;
+  slotRequestSeq.car++;
   dualEngine.setAsset('car', null, scanMode);
   syncHud();
   showToast(isMovieRigActive() ? 'Đã quay về Bumblebee biến hình chuẩn phim' : 'Đã gỡ file Xe .GLB');
@@ -448,6 +532,8 @@ btnClearCar.addEventListener('click', () => {
 
 btnClearRobot.addEventListener('click', () => {
   audio.playUiClick();
+  slotUserControlled.robot = true;
+  slotRequestSeq.robot++;
   dualEngine.setAsset('robot', null, scanMode);
   syncHud();
   showToast(isMovieRigActive() ? 'Đã quay về Bumblebee biến hình chuẩn phim' : 'Đã gỡ file Robot .GLB');
@@ -500,12 +586,7 @@ function triggerBlasterShot() {
 }
 
 btnBlaster.addEventListener('click', () => {
-  const movieActive = isMovieRigActive();
-  const canBlaster =
-    movieActive ||
-    (!dualEngine.getAsset('robot') && !dualEngine.isSingleAnimatedMode()) ||
-    dualEngine.hasRiggedRobotBones();
-  if (!canBlaster) {
+  if (!supportsBlaster()) {
     showToast('Pháo năng lượng cần mô hình Robot có khung xương');
     return;
   }
@@ -523,12 +604,7 @@ btnBlaster.addEventListener('click', () => {
 });
 
 btnFire.addEventListener('click', () => {
-  const movieActive = isMovieRigActive();
-  const canBlaster =
-    movieActive ||
-    (!dualEngine.getAsset('robot') && !dualEngine.isSingleAnimatedMode()) ||
-    dualEngine.hasRiggedRobotBones();
-  if (blasterMode && transformT >= 0.88 && canBlaster) {
+  if (canFireBlasterNow()) {
     triggerBlasterShot();
   }
 });
@@ -564,12 +640,61 @@ controls.addEventListener('start', () => {
   userControllingCamera = true;
 });
 
-// Smart Drag-and-Drop anywhere on viewport
+// Smart Drag-and-Drop anywhere on viewport (checks robot/autobot cleanly before "auto" so Autobot.glb -> Robot!)
 function detectSlotFromName(name: string): ModelSlot {
-  const lower = name.toLowerCase();
-  if (/(camaro|car|veh|auto|xe|coupe|truck|chevy)/.test(lower)) return 'car';
-  if (/(bee|robot|bot|mech|optimus|prime|autobot|decepticon)/.test(lower)) return 'robot';
+  const base = name.replace(/\.(glb|gltf)$/i, '').toLowerCase();
+  if (/(autobot|decepticon|robot|mech|optimus|prime|bumblebee)/.test(base)) return 'robot';
+  if (/(camaro|car|veh|auto(?!bot)|xe|coupe|truck|chevy)/.test(base)) return 'car';
+  if (/(bee|bot)/.test(base)) return 'robot';
   return transformT < 0.5 ? 'car' : 'robot';
+}
+
+async function readWebkitEntryTree(entry: FileSystemEntry): Promise<GlbFileEntry[]> {
+  if (entry.isFile) {
+    const fileEntry = entry as FileSystemFileEntry;
+    return await new Promise<GlbFileEntry[]>((resolve) => {
+      fileEntry.file(
+        (file) => resolve([{ file, relativePath: entry.fullPath.replace(/^\/+/, '') || file.name }]),
+        () => resolve([])
+      );
+    });
+  }
+  if (entry.isDirectory) {
+    const dirEntry = entry as FileSystemDirectoryEntry;
+    const reader = dirEntry.createReader();
+    const children: FileSystemEntry[] = [];
+    while (true) {
+      const batch = await new Promise<FileSystemEntry[]>((resolve) => {
+        reader.readEntries(resolve, () => resolve([]));
+      });
+      if (batch.length === 0) break;
+      children.push(...batch);
+    }
+    const nested = await Promise.all(children.map((c) => readWebkitEntryTree(c)));
+    return nested.flat();
+  }
+  return [];
+}
+
+async function collectDroppedFiles(dt: DataTransfer | null): Promise<GlbFileEntry[]> {
+  if (!dt) return [];
+  // Snapshot synchronously before any await (browsers clear DataTransfer after drop handler returns!)
+  const fallbackFiles: GlbFileEntry[] = Array.from(dt.files ?? []).map((file) => ({
+    file,
+    relativePath: file.webkitRelativePath || file.name,
+  }));
+  const items = Array.from(dt.items ?? []);
+  const entries = items
+    .map((item) => item.webkitGetAsEntry?.() ?? null)
+    .filter((e): e is FileSystemEntry => e !== null);
+
+  if (entries.length > 0) {
+    const nested = await Promise.all(entries.map((entry) => readWebkitEntryTree(entry)));
+    const flat = nested.flat();
+    if (flat.length > 0) return flat;
+  }
+
+  return fallbackFiles;
 }
 
 let dragDepth = 0;
@@ -589,13 +714,22 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   dropOverlay.classList.add('hidden');
-  const files = Array.from(e.dataTransfer?.files ?? []).filter((f) => /\.(glb|gltf)$/i.test(f.name));
-  if (files.length === 0) return;
+  const dt = e.dataTransfer;
+  void (async () => {
+    const allEntries = await collectDroppedFiles(dt);
+    if (allEntries.length === 0) return;
 
-  for (const file of files) {
-    const slot = detectSlotFromName(file.name);
-    void assignGlbToSlot(file, slot);
-  }
+    const modelEntries = allEntries.filter((entry) => /\.(glb|gltf)$/i.test(entry.file.name));
+    if (modelEntries.length === 0) {
+      showToast('Vui lòng thả file định dạng .glb hoặc .gltf (kèm .bin và texture nếu dùng .gltf)');
+      return;
+    }
+
+    for (const entry of modelEntries) {
+      const slot = detectSlotFromName(entry.file.name);
+      void assignGlbToSlot(makeGlbSourceFromEntries(entry, allEntries), slot);
+    }
+  })();
 });
 
 // Keyboard Shortcuts
@@ -608,10 +742,10 @@ window.addEventListener('keydown', (e) => {
   } else if (e.key === 'm' || e.key === 'M') {
     btnMask.click();
   } else if (e.key === 'f' || e.key === 'F') {
-    if (!blasterMode || transformT < 0.88) {
-      btnBlaster.click();
-    } else {
+    if (canFireBlasterNow()) {
       triggerBlasterShot();
+    } else {
+      btnBlaster.click();
     }
   } else if (e.key === 'x' || e.key === 'X') {
     btnScan.click();

@@ -70,6 +70,25 @@ function classifyTriangle(wx: number, wy: number, wz: number): SlicedCarPanelRol
   return 'chassisCore';
 }
 
+export interface CarPanelSliceResult {
+  panelsGroup: THREE.Group;
+  panels: SlicedCarPanel[];
+  sourceMeshes: THREE.Mesh[];
+}
+
+export function setCarPanelSliceMode(
+  panelsGroup: THREE.Group | null,
+  sourceMeshes: THREE.Mesh[],
+  useSlicedPanels: boolean
+): void {
+  if (panelsGroup) {
+    panelsGroup.visible = useSlicedPanels;
+  }
+  for (const mesh of sourceMeshes) {
+    mesh.visible = !useSlicedPanels;
+  }
+}
+
 /**
  * Slices monolithic car body meshes (e.g. Camaro SS 2009 `Object_0` yellow body shell,
  * `Object_1` black trim, `Object_18` glass, `Object_19` lights) into 10 TRUE hinged
@@ -80,7 +99,7 @@ function classifyTriangle(wx: number, wy: number, wz: number): SlicedCarPanelRol
 export function sliceCarBodyIntoPanels(
   modelRoot: THREE.Group,
   preservedNodes: Set<THREE.Object3D>
-): { panelsGroup: THREE.Group; panels: SlicedCarPanel[] } {
+): CarPanelSliceResult {
   modelRoot.updateMatrixWorld(true);
   const invRoot = new THREE.Matrix4().copy(modelRoot.matrixWorld).invert();
 
@@ -126,15 +145,17 @@ export function sliceCarBodyIntoPanels(
     return false;
   };
 
-  // Collect all monolithic body meshes to slice
+  // Collect all visible monolithic body meshes to slice
   const bodyMeshes: THREE.Mesh[] = [];
   modelRoot.traverse((obj) => {
     if (!(obj as THREE.Mesh).isMesh) return;
+    if (!obj.visible) return;
     if ((obj as THREE.SkinnedMesh).isSkinnedMesh) return;
     if (isPreserved(obj)) return;
     bodyMeshes.push(obj as THREE.Mesh);
   });
 
+  const sourceMeshes: THREE.Mesh[] = [];
   const vA = new THREE.Vector3();
   const vB = new THREE.Vector3();
   const vC = new THREE.Vector3();
@@ -214,8 +235,9 @@ export function sliceCarBodyIntoPanels(
 
     // Hide the original uncut monolithic mesh (replaced 1:1 by the 10 seamless hinged panels!)
     mesh.visible = false;
+    sourceMeshes.push(mesh);
   }
 
   const activePanels = Array.from(panelMap.values()).filter((p) => p.pivot.children.length > 0);
-  return { panelsGroup, panels: activePanels };
+  return { panelsGroup, panels: activePanels, sourceMeshes };
 }
