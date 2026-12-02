@@ -293,3 +293,203 @@ export function createAutobotWallEmblem(scale = 0.62): THREE.Group {
   emblemGroup.scale.setScalar(scale);
   return emblemGroup;
 }
+
+// Official Transformers Decepticon insignia contours extracted from source 3D crest (`Symbol_DC`)
+const DECEPTICON_SHIELD_CONTOUR: Pt2[] = [
+  [-0.6477, -0.5242],
+  [0, -0.8859],
+  [0.6477, -0.5242],
+  [0.8697, 1.0713],
+  [0.7663, 1.1095],
+  [0.5274, 0.7363],
+  [0.3134, 0.6658],
+  [0.3893, 1.0807],
+  [0.2925, 1.12],
+  [0.0084, 0.6955],
+  [-0.0084, 0.6955],
+  [-0.2925, 1.12],
+  [-0.3893, 1.0807],
+  [-0.3134, 0.6658],
+  [-0.5274, 0.7363],
+  [-0.7663, 1.1095],
+  [-0.8697, 1.0713],
+];
+
+const DECEPTICON_CREST_PLATES: PlateSpec[] = [
+  // Center crown horn plate with forehead triangle notch
+  {
+    pts: [
+      [-0.0513, 0.6153],
+      [-0.2872, 0.9677],
+      [-0.1488, 0.2118],
+      [0, 0.066],
+      [0.1488, 0.2118],
+      [0.2872, 0.9677],
+      [0.0513, 0.6153],
+    ],
+    holes: [
+      [
+        [0, 0.3434],
+        [-0.0342, 0.4516],
+        [0.0342, 0.4516],
+      ],
+    ],
+  },
+  // Main winged faceplate with twin fierce angular eye cutouts
+  {
+    pts: [
+      [-0.5345, 0.4831],
+      [-0.2009, 0.3683],
+      [-0.2414, 0.5578],
+      [-0.5796, 0.6691],
+      [-0.7758, 0.9753],
+      [-0.6676, 0.1905],
+      [0, -0.7472],
+      [0.6676, 0.1905],
+      [0.7758, 0.9753],
+      [0.5796, 0.6691],
+      [0.2414, 0.5578],
+      [0.2009, 0.3683],
+      [0.5345, 0.4831],
+      [0.531, 0.4637],
+      [0.1968, 0.3487],
+      [0.1702, 0.2246],
+      [0.5089, 0.341],
+      [0.5055, 0.3217],
+      [0.1714, 0.2068],
+      [0, 0.0451],
+      [-0.1714, 0.2068],
+      [-0.5055, 0.3217],
+      [-0.5089, 0.341],
+      [-0.1702, 0.2246],
+      [-0.1968, 0.3487],
+      [-0.531, 0.4637],
+    ],
+    holes: [
+      [
+        [-0.1424, -0.1586],
+        [-0.4235, 0.1123],
+        [-0.0727, -0.0055],
+      ],
+      [
+        [0.4235, 0.1123],
+        [0.1424, -0.1586],
+        [0.0727, -0.0055],
+      ],
+    ],
+  },
+  // Left lower jaw fang plate
+  {
+    pts: [
+      [-0.6601, 0.1547],
+      [-0.5738, -0.4729],
+      [0.0016, -0.7815],
+    ],
+    holes: [],
+  },
+  // Right lower jaw fang plate
+  {
+    pts: [
+      [0.6601, 0.1547],
+      [-0.0016, -0.7815],
+      [0.5738, -0.4729],
+    ],
+    holes: [],
+  },
+];
+
+function createBrushedVioletTitaniumTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, size, size);
+  grad.addColorStop(0, '#c8b0f6');
+  grad.addColorStop(0.35, '#8f63de');
+  grad.addColorStop(0.68, '#6940b5');
+  grad.addColorStop(1, '#b699f0');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle horizontal brushed-titanium hairline finish
+  for (let y = 0; y < size; y += 2) {
+    ctx.fillStyle = y % 4 === 0 ? 'rgba(244, 236, 255, 0.08)' : 'rgba(28, 12, 54, 0.08)';
+    ctx.fillRect(0, y, size, 1);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+/**
+ * Builds a true 3D beveled metallic Decepticon wall emblem (satin jet-black shield backing
+ * + 4 brushed violet-titanium sculpted crest plates with authentic forehead & angular eye cutouts).
+ */
+export function createDecepticonWallEmblem(scale = 0.62): THREE.Group {
+  const emblemGroup = new THREE.Group();
+
+  const shieldShape = makeShape(DECEPTICON_SHIELD_CONTOUR);
+  const shieldGeo = new THREE.ExtrudeGeometry(shieldShape, {
+    depth: 0.055,
+    bevelEnabled: true,
+    bevelThickness: 0.014,
+    bevelSize: 0.012,
+    bevelSegments: 2,
+    curveSegments: 1,
+  });
+  const shieldMat = new THREE.MeshStandardMaterial({
+    color: 0x111018,
+    metalness: 0.45,
+    roughness: 0.4,
+    envMapIntensity: 0.65,
+  });
+  const shieldMesh = new THREE.Mesh(shieldGeo, shieldMat);
+  shieldMesh.castShadow = true;
+  shieldMesh.receiveShadow = true;
+  emblemGroup.add(shieldMesh);
+
+  const violetTex = createBrushedVioletTitaniumTexture();
+  const violetMat = new THREE.MeshStandardMaterial({
+    map: violetTex,
+    color: 0xb190f2,
+    metalness: 0.86,
+    roughness: 0.22,
+    envMapIntensity: 1.48,
+  });
+
+  const plateShapes = DECEPTICON_CREST_PLATES.map((p) => makeShape(p.pts, p.holes));
+  const platesGeo = new THREE.ExtrudeGeometry(plateShapes, {
+    depth: 0.042,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.008,
+    bevelSegments: 2,
+    curveSegments: 1,
+  });
+  const platesMesh = new THREE.Mesh(platesGeo, violetMat);
+  platesMesh.position.z = 0.056;
+  platesMesh.castShadow = true;
+  platesMesh.receiveShadow = true;
+  emblemGroup.add(platesMesh);
+
+  const shadowGeo = new THREE.ShapeGeometry(shieldShape);
+  const shadowMesh = new THREE.Mesh(
+    shadowGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0x16121e,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    })
+  );
+  shadowMesh.position.set(0.045, -0.045, -0.016);
+  emblemGroup.add(shadowMesh);
+
+  emblemGroup.scale.setScalar(scale);
+  return emblemGroup;
+}

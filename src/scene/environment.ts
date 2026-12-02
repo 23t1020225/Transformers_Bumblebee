@@ -1,12 +1,23 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
-import { createAutobotWallEmblem } from './autobotEmblem';
+import { createAutobotWallEmblem, createDecepticonWallEmblem } from './autobotEmblem';
+import type { FactionId } from '../config/modelsCatalog';
+
+export interface ShowroomBrandIdentity {
+  faction: FactionId;
+  wallTitle: string;
+  wallSubtitle: string;
+  specTitle: string;
+  specSubtitle: string;
+  accentColor: string;
+}
 
 export interface HangarEnvironment {
   group: THREE.Group;
   update: (dt: number, elapsed: number, transformT: number, accentHex: number) => void;
   emitSparks: (origin: THREE.Vector3, count?: number, spread?: number) => void;
   triggerImpactFlash: (intensity?: number) => void;
+  setShowcaseIdentity: (identity: ShowroomBrandIdentity) => void;
 }
 
 // ============================================================================
@@ -211,7 +222,25 @@ function createBrushedChampagneTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createBrandWallSignTexture(): THREE.CanvasTexture {
+function fitCanvasFont(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxSize: number,
+  minSize: number,
+  weight: string,
+  family: string
+): number {
+  let size = maxSize;
+  while (size > minSize) {
+    ctx.font = `${weight} ${size}px ${family}`;
+    if (ctx.measureText(text).width <= maxWidth) break;
+    size -= 4;
+  }
+  return Math.max(minSize, size);
+}
+
+function createBrandWallSignTexture(title = 'B-127', subtitle = 'CAMARO'): THREE.CanvasTexture {
   const W = 1280;
   const H = 448;
   const canvas = document.createElement('canvas');
@@ -220,16 +249,27 @@ function createBrandWallSignTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, W, H);
 
-  // Bold 3D Brushed Dark-Chrome "B-127" & "CAMARO" Wall Lettering
+  const cleanTitle = (title || 'B-127').trim().toUpperCase();
+  const cleanSubRaw = (subtitle || 'SHOWCASE').trim().toUpperCase();
+  const formattedSub =
+    cleanSubRaw.length <= 10 && !cleanSubRaw.includes('  ')
+      ? cleanSubRaw.split('').join(' ')
+      : cleanSubRaw;
+
+  const fontFamily = '"Chakra Petch", "Segoe UI", system-ui, sans-serif';
+  const titleSize = fitCanvasFont(ctx, cleanTitle, W - 76, 206, 86, '700', fontFamily);
+  const subSize = fitCanvasFont(ctx, formattedSub, W - 84, 92, 46, '700', fontFamily);
+
+  // Bold 3D Brushed Dark-Chrome Wall Lettering
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
 
   // Extruded wall shadow pass
   ctx.fillStyle = 'rgba(16, 16, 18, 0.28)';
-  ctx.font = '700 206px "Chakra Petch", "Segoe UI", system-ui, sans-serif';
-  ctx.fillText('B-127', 38, 174);
-  ctx.font = '700 92px "Chakra Petch", "Segoe UI", system-ui, sans-serif';
-  ctx.fillText('C A M A R O', 46, 314);
+  ctx.font = `700 ${titleSize}px ${fontFamily}`;
+  ctx.fillText(cleanTitle, 38, 174);
+  ctx.font = `700 ${subSize}px ${fontFamily}`;
+  ctx.fillText(formattedSub, 46, 314);
 
   // Brushed dark-chrome metallic gradient
   const textGrad = ctx.createLinearGradient(0, 62, 0, 365);
@@ -239,15 +279,15 @@ function createBrandWallSignTexture(): THREE.CanvasTexture {
   textGrad.addColorStop(1, '#16181c');
 
   ctx.fillStyle = textGrad;
-  ctx.font = '700 206px "Chakra Petch", "Segoe UI", system-ui, sans-serif';
-  ctx.fillText('B-127', 26, 162);
+  ctx.font = `700 ${titleSize}px ${fontFamily}`;
+  ctx.fillText(cleanTitle, 26, 162);
   ctx.strokeStyle = 'rgba(255, 250, 238, 0.35)';
   ctx.lineWidth = 2.5;
-  ctx.strokeText('B-127', 26, 162);
+  ctx.strokeText(cleanTitle, 26, 162);
 
   ctx.fillStyle = textGrad;
-  ctx.font = '700 92px "Chakra Petch", "Segoe UI", system-ui, sans-serif';
-  ctx.fillText('C A M A R O', 34, 302);
+  ctx.font = `700 ${subSize}px ${fontFamily}`;
+  ctx.fillText(formattedSub, 34, 302);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -255,7 +295,11 @@ function createBrandWallSignTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createSpecCardTexture(): THREE.CanvasTexture {
+function createSpecCardTexture(
+  specTitle = 'CAMARO CONCEPT',
+  specSubtitle = 'B-127 AUTOBOT · TRANSFORMING SHOWCASE',
+  accentColor = '#c89a2c'
+): THREE.CanvasTexture {
   const W = 512;
   const H = 320;
   const canvas = document.createElement('canvas');
@@ -266,16 +310,37 @@ function createSpecCardTexture(): THREE.CanvasTexture {
   ctx.fillStyle = '#f3f0ea';
   ctx.fillRect(0, 0, W, H);
 
-  ctx.fillStyle = '#c89a2c';
+  ctx.fillStyle = accentColor || '#c89a2c';
   ctx.fillRect(32, 30, 84, 5);
 
+  const cleanTitle = (specTitle || 'SHOWCASE').trim().toUpperCase();
+  const cleanSub = (specSubtitle || 'TRANSFORMING SHOWCASE').trim().toUpperCase();
+
   ctx.fillStyle = '#1b1d22';
-  ctx.font = '700 28px "Chakra Petch", system-ui, sans-serif';
-  ctx.fillText('CAMARO CONCEPT', 32, 72);
+  const titleFontSize = fitCanvasFont(
+    ctx,
+    cleanTitle,
+    W - 64,
+    28,
+    18,
+    '700',
+    '"Chakra Petch", system-ui, sans-serif'
+  );
+  ctx.font = `700 ${titleFontSize}px "Chakra Petch", system-ui, sans-serif`;
+  ctx.fillText(cleanTitle, 32, 72);
 
   ctx.fillStyle = '#6c665f';
-  ctx.font = '600 14px "Be Vietnam Pro", system-ui, sans-serif';
-  ctx.fillText('B-127 AUTOBOT · TRANSFORMING SHOWCASE', 32, 98);
+  const subFontSize = fitCanvasFont(
+    ctx,
+    cleanSub,
+    W - 64,
+    14,
+    11,
+    '600',
+    '"Be Vietnam Pro", system-ui, sans-serif'
+  );
+  ctx.font = `600 ${subFontSize}px "Be Vietnam Pro", system-ui, sans-serif`;
+  ctx.fillText(cleanSub, 32, 98);
 
   // Subtle horizontal text lines on left + clean circular badge emblem on right (matching sketch!)
   ctx.fillStyle = 'rgba(42, 40, 38, 0.38)';
@@ -983,23 +1048,26 @@ export function createHangarEnvironment(scene: THREE.Scene): HangarEnvironment {
   frontWall.rotation.y = Math.PI;
   showroomRoom.add(frontWall);
 
-  // True 3D Beveled Metallic Autobot Wall Emblem (official crest geometry!) centered cleanly inside panel 4..5
+  // True 3D Beveled Metallic Wall Emblems (Autobot + Decepticon official crest geometry!) centered cleanly inside panel 4..5
   const autobotEmblem = createAutobotWallEmblem(0.58);
   autobotEmblem.position.set(1.42, 2.28, -8.18);
   showroomRoom.add(autobotEmblem);
 
-  // Crisp Brushed Dark-Chrome "B-127 CAMARO" Sign mounted beside the 3D Autobot Emblem!
-  const brandSignTex = createBrandWallSignTexture();
-  const brandSign = new THREE.Mesh(
-    new THREE.PlaneGeometry(4.4, 1.54),
-    new THREE.MeshStandardMaterial({
-      map: brandSignTex,
-      transparent: true,
-      roughness: 0.28,
-      metalness: 0.48,
-      depthWrite: false,
-    })
-  );
+  const decepticonEmblem = createDecepticonWallEmblem(0.58);
+  decepticonEmblem.position.set(1.42, 2.28, -8.18);
+  decepticonEmblem.visible = false;
+  showroomRoom.add(decepticonEmblem);
+
+  // Crisp Brushed Dark-Chrome Wall Sign mounted beside the 3D Faction Emblem!
+  let brandSignTex = createBrandWallSignTexture('B-127', 'CAMARO');
+  const brandSignMat = new THREE.MeshStandardMaterial({
+    map: brandSignTex,
+    transparent: true,
+    roughness: 0.28,
+    metalness: 0.48,
+    depthWrite: false,
+  });
+  const brandSign = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 1.54), brandSignMat);
   brandSign.position.set(4.52, 2.32, -8.13);
   showroomRoom.add(brandSign);
 
@@ -1068,14 +1136,56 @@ export function createHangarEnvironment(scene: THREE.Scene): HangarEnvironment {
   pedestalGroup.add(pedMesh);
 
   // Printed spec plaque flush on top slope of curved pedestal
-  const specPlaque = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.06, 0.50),
-    new THREE.MeshStandardMaterial({ map: createSpecCardTexture(), roughness: 0.38, metalness: 0.04 })
+  let specCardTex = createSpecCardTexture(
+    'CAMARO CONCEPT',
+    'B-127 AUTOBOT · TRANSFORMING SHOWCASE',
+    '#c89a2c'
   );
+  const specPlaqueMat = new THREE.MeshStandardMaterial({
+    map: specCardTex,
+    roughness: 0.38,
+    metalness: 0.04,
+  });
+  const specPlaque = new THREE.Mesh(new THREE.PlaneGeometry(1.06, 0.50), specPlaqueMat);
   specPlaque.position.set(3.9, 0.728, 0);
   specPlaque.rotation.set(0, Math.PI / 2, 0);
   specPlaque.rotateX(-Math.PI / 2 + 0.345);
   pedestalGroup.add(specPlaque);
+
+  let lastIdentityKey = 'autobot|B-127|CAMARO|CAMARO CONCEPT|B-127 AUTOBOT · TRANSFORMING SHOWCASE|#c89a2c';
+
+  function setShowcaseIdentity(identity: ShowroomBrandIdentity) {
+    const key = [
+      identity.faction,
+      identity.wallTitle,
+      identity.wallSubtitle,
+      identity.specTitle,
+      identity.specSubtitle,
+      identity.accentColor,
+    ].join('|');
+    if (key === lastIdentityKey) return;
+    lastIdentityKey = key;
+
+    const isDecepticon = identity.faction === 'decepticon';
+    autobotEmblem.visible = !isDecepticon;
+    decepticonEmblem.visible = isDecepticon;
+
+    const nextWallTex = createBrandWallSignTexture(identity.wallTitle, identity.wallSubtitle);
+    brandSignMat.map = nextWallTex;
+    brandSignMat.needsUpdate = true;
+    brandSignTex.dispose();
+    brandSignTex = nextWallTex;
+
+    const nextSpecTex = createSpecCardTexture(
+      identity.specTitle,
+      identity.specSubtitle,
+      identity.accentColor
+    );
+    specPlaqueMat.map = nextSpecTex;
+    specPlaqueMat.needsUpdate = true;
+    specCardTex.dispose();
+    specCardTex = nextSpecTex;
+  }
 
   // ==========================================================================
   // 7. HIGH-KEY LUXURY SHOWROOM LIGHTING RIG (BALANCED FOR CAR 0% <-> ROBOT 100%)
@@ -1258,5 +1368,6 @@ export function createHangarEnvironment(scene: THREE.Scene): HangarEnvironment {
     update,
     emitSparks,
     triggerImpactFlash,
+    setShowcaseIdentity,
   };
 }

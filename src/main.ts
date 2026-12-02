@@ -24,6 +24,16 @@ import {
 } from './scene/glbLoader';
 import { DualGlbTransformerEngine } from './scene/dualGlbEngine';
 import { TransformingGlbRig } from './scene/transformingGlbRig';
+import {
+  CARD_ACCENT_PRESETS,
+  createCustomModelCard,
+  DEFAULT_SHOWCASE_CATALOG,
+  resolveCardSource,
+  type CardAccentPreset,
+  type FactionId,
+  type ShowcaseModelCard,
+  type TransformDirection,
+} from './config/modelsCatalog';
 
 type CameraMode = 'cinematic' | 'closeup' | 'free';
 
@@ -32,9 +42,13 @@ const unitBadge = document.querySelector('.unit-badge') as HTMLElement;
 const unitNameEl = document.getElementById('unit-name') as HTMLElement;
 const modeTagEl = document.getElementById('mode-tag') as HTMLElement;
 const phaseReadoutEl = document.getElementById('phase-readout') as HTMLElement;
+const modelCardsListEl = document.getElementById('model-cards-list') as HTMLElement;
+const btnAddCard = document.getElementById('btn-add-card') as HTMLButtonElement;
 const slider = document.getElementById('transform-slider') as HTMLInputElement;
 const sliderFill = document.getElementById('slider-fill') as HTMLElement;
 const progressValueEl = document.getElementById('progress-value') as HTMLElement;
+const tickStartEl = document.getElementById('tick-start') as HTMLElement;
+const tickEndEl = document.getElementById('tick-end') as HTMLElement;
 const btnTransform = document.getElementById('btn-transform') as HTMLButtonElement;
 const btnTransformLabel = document.getElementById('btn-transform-label') as HTMLElement;
 const liveryGroup = document.getElementById('livery-group') as HTMLElement;
@@ -75,11 +89,30 @@ const inputGlbRobot = document.getElementById('input-glb-robot') as HTMLInputEle
 const btnRotRobot = document.getElementById('btn-rot-robot') as HTMLButtonElement;
 const btnClearRobot = document.getElementById('btn-clear-robot') as HTMLButtonElement;
 
+const activeCardToolsEl = document.getElementById('active-card-tools') as HTMLElement;
+const btnFlipTransform = document.getElementById('btn-flip-transform') as HTMLButtonElement;
+
 const chkKinetic = document.getElementById('chk-kinetic') as HTMLInputElement;
 const rowSingleAnim = document.getElementById('row-single-anim') as HTMLElement;
 const chkSingleAnim = document.getElementById('chk-single-anim') as HTMLInputElement;
 const sliderExposure = document.getElementById('slider-exposure') as HTMLInputElement;
 const exposureValEl = document.getElementById('exposure-val') as HTMLElement;
+
+// Add Card Modal elements
+const addCardModal = document.getElementById('add-card-modal') as HTMLElement;
+const btnCloseAddModal = document.getElementById('btn-close-add-modal') as HTMLButtonElement;
+const btnCancelAddCard = document.getElementById('btn-cancel-add-card') as HTMLButtonElement;
+const btnSubmitAddCard = document.getElementById('btn-submit-add-card') as HTMLButtonElement;
+const formAddCard = document.getElementById('form-add-card') as HTMLFormElement;
+const addCardFileBox = document.getElementById('add-card-file-box') as HTMLElement;
+const inputCardFiles = document.getElementById('input-card-files') as HTMLInputElement;
+const addCardFileLabel = document.getElementById('add-card-file-label') as HTMLElement;
+const inputCardName = document.getElementById('input-card-name') as HTMLInputElement;
+const inputCardSubtitle = document.getElementById('input-card-subtitle') as HTMLInputElement;
+const factionButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-faction]'));
+const addCardAccentGroup = document.getElementById('add-card-accent-group') as HTMLElement;
+const selectCardDirection = document.getElementById('select-card-direction') as HTMLSelectElement;
+const addCardErrorEl = document.getElementById('add-card-error') as HTMLElement;
 
 // --- Three.js Renderer, Scene & Automotive Studio Lightbox Environment ---
 const renderer = new THREE.WebGLRenderer({
@@ -100,7 +133,6 @@ scene.environmentIntensity = 0.88;
 
 function getPortraitFactor(): number {
   const aspect = window.innerWidth / Math.max(window.innerHeight, 1);
-  // 0 on desktop/landscape (aspect >= 1.05), smoothly ramps to ~1 on narrow portrait phones (360-430px wide)
   return THREE.MathUtils.clamp((1.05 - aspect) / 0.62, 0, 1);
 }
 
@@ -112,7 +144,11 @@ const camera = new THREE.PerspectiveCamera(
   120
 );
 const initCarPullback = 1 + initialPortrait * 0.36;
-camera.position.set(-4.35 * initCarPullback, 1.72 + initialPortrait * 0.35, 7.45 * initCarPullback);
+camera.position.set(
+  -4.35 * initCarPullback,
+  1.72 + initialPortrait * 0.35,
+  7.45 * initCarPullback
+);
 
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
@@ -134,18 +170,29 @@ const bloomPass = new UnrealBloomPass(
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
-// --- Scene Modules (100% GLB-Driven — zero procedural demo vehicle) ---
+// --- Scene Modules ---
 const audio = new TransformersAudioEngine();
 const materials = createTransformerMaterials('bumblebee');
 const hangar = createHangarEnvironment(scene);
 const dualEngine = new DualGlbTransformerEngine(materials);
 let movieRig: TransformingGlbRig | null = null;
 let isInitialLoading = true;
+let isSwitchingCard = false;
+let loadingCardTitle = 'BUMBLEBEE B-127';
 
 scene.add(dualEngine.root);
 
+// --- Multi-Card Catalog State ---
+const showcaseCards: ShowcaseModelCard[] = [...DEFAULT_SHOWCASE_CATALOG];
+let activeCardId: string = showcaseCards[0].id;
+let cardSwitchSeq = 0;
+
+function getActiveCard(): ShowcaseModelCard {
+  return showcaseCards.find((c) => c.id === activeCardId) ?? showcaseCards[0];
+}
+
 // --- Application State ---
-let transformT = 0; // 0 = Camaro Vehicle, 1 = Bumblebee Robot
+let transformT = 0;
 let isAnimating = false;
 let animStartT = 0;
 let animTargetT = 0;
@@ -172,27 +219,47 @@ function hasAnyActiveGlb(): boolean {
   return isMovieRigActive() || dualEngine.hasAnyAsset();
 }
 
+function supportsTransform(): boolean {
+  if (isMovieRigActive()) return Boolean(movieRig?.capabilities.hasTransformAnimation);
+  return dualEngine.hasAnyAsset();
+}
+
+function supportsMask(): boolean {
+  return isMovieRigActive() && Boolean(movieRig?.capabilities.hasBattleMask);
+}
+
+function supportsBlaster(): boolean {
+  if (isMovieRigActive()) return Boolean(movieRig?.capabilities.hasBlaster);
+  if (dualEngine.isSingleAnimatedMode()) return false;
+  return dualEngine.hasRiggedRobotBones();
+}
+
+function canFireBlasterNow(): boolean {
+  return blasterMode && transformT >= 0.88 && supportsBlaster();
+}
+
 function updateStageLoader(progressPct?: number) {
-  if (hasAnyActiveGlb()) {
+  const showProgress = isInitialLoading || isSwitchingCard;
+  if (!showProgress && hasAnyActiveGlb()) {
     stageLoader.classList.add('is-ready');
     return;
   }
 
   stageLoader.classList.remove('is-ready');
-  if (isInitialLoading) {
+  if (showProgress) {
     loaderRing.classList.remove('hidden');
     loaderBarTrack.classList.remove('hidden');
     loaderPct.classList.remove('hidden');
     btnLoaderOpenGlb.classList.add('hidden');
-    loaderTitle.textContent = 'BUMBLEBEE B-127';
+    loaderTitle.textContent = loadingCardTitle.toUpperCase();
     if (typeof progressPct === 'number') {
       const clamped = Math.max(0, Math.min(100, Math.round(progressPct)));
       loaderBarFill.style.width = `${Math.max(6, clamped)}%`;
       loaderPct.textContent = `${clamped}%`;
       loaderStatus.textContent =
         clamped >= 100
-          ? 'Đang giải mã & dựng khung xương 86 khớp...'
-          : 'Đang nạp mô hình 3D (.GLB)...';
+          ? 'Đang giải mã & hiệu chỉnh khung xương 3D...'
+          : 'Đang nạp mô hình 3D (.GLB / .GLTF)...';
     }
   } else {
     loaderRing.classList.add('hidden');
@@ -202,16 +269,6 @@ function updateStageLoader(progressPct?: number) {
     loaderTitle.textContent = 'CHƯA CÓ MÔ HÌNH .GLB';
     loaderStatus.textContent = 'Chọn hoặc kéo thả file .GLB / .GLTF vào màn hình để hiển thị 3D';
   }
-}
-
-function supportsBlaster(): boolean {
-  if (isMovieRigActive()) return true;
-  if (dualEngine.isSingleAnimatedMode()) return false;
-  return dualEngine.hasRiggedRobotBones();
-}
-
-function canFireBlasterNow(): boolean {
-  return blasterMode && transformT >= 0.88 && supportsBlaster();
 }
 
 // Per-slot monotonic request counters & user-ownership flags so stale/auto loads never overwrite newer user actions!
@@ -228,10 +285,17 @@ function showToast(message: string) {
 }
 
 // --- Build Paint Livery Swatches ---
+function syncLiverySwatchButtons() {
+  liveryGroup.querySelectorAll<HTMLButtonElement>('.swatch-btn').forEach((el) => {
+    el.classList.toggle('active', el.dataset.livery === currentLivery);
+  });
+}
+
 (Object.keys(LIVERIES) as LiveryId[]).forEach((id) => {
   const preset = LIVERIES[id];
   const btn = document.createElement('button');
   btn.type = 'button';
+  btn.dataset.livery = id;
   btn.className = `swatch-btn${id === 'bumblebee' ? ' active' : ''}`;
   btn.style.backgroundColor = preset.swatch;
   btn.title = preset.name;
@@ -243,18 +307,244 @@ function showToast(message: string) {
     dualEngine.setAccentColor(preset.optic);
     if (movieRig) {
       movieRig.setLivery(id);
-      movieRig.setAccentColor(preset.optic);
+      const activeCard = getActiveCard();
+      movieRig.setAccentColor(id === 'bumblebee' ? activeCard.accentHex : preset.optic);
     }
-    liveryGroup.querySelectorAll('.swatch-btn').forEach((el) => el.classList.remove('active'));
-    btn.classList.add('active');
+    syncLiverySwatchButtons();
     showToast(`Màu sơn & năng lượng: ${preset.name}`);
   });
   liveryGroup.appendChild(btn);
 });
 
+// --- Multi-Card Bar Rendering & Race-Safe Card Switching ---
+function applyCardBrandingToShowroom(card: ShowcaseModelCard) {
+  hangar.setShowcaseIdentity({
+    faction: card.faction,
+    wallTitle: card.wallTitle,
+    wallSubtitle: card.wallSubtitle,
+    specTitle: card.specTitle,
+    specSubtitle: card.specSubtitle,
+    accentColor: card.swatchHex,
+  });
+}
+
+function renderModelCardsBar() {
+  modelCardsListEl.innerHTML = '';
+  const dualActive = dualEngine.hasAnyAsset();
+
+  for (const card of showcaseCards) {
+    const isActive = !dualActive && card.id === activeCardId;
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = `model-card-pill ${card.faction}${isActive ? ' active' : ''}`;
+    pill.style.setProperty('--card-accent', card.swatchHex);
+    pill.setAttribute('aria-pressed', String(isActive));
+    pill.title = `${card.name} (${card.faction === 'decepticon' ? 'Decepticon' : 'Autobot'})`;
+
+    const dot = document.createElement('span');
+    dot.className = 'card-dot';
+    pill.appendChild(dot);
+
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = card.shortName;
+    pill.appendChild(nameSpan);
+
+    if (card.faction === 'decepticon') {
+      const fTag = document.createElement('span');
+      fTag.className = 'card-faction-tag';
+      fTag.textContent = 'DC';
+      pill.appendChild(fTag);
+    }
+
+    if (!card.isBuiltIn) {
+      const removeBtn = document.createElement('span');
+      removeBtn.className = 'card-remove-btn';
+      removeBtn.setAttribute('role', 'button');
+      removeBtn.setAttribute('tabindex', '0');
+      removeBtn.setAttribute('aria-label', `Xóa thẻ ${card.name}`);
+      removeBtn.title = `Xóa thẻ ${card.name}`;
+      removeBtn.textContent = '×';
+      const handleRemove = (ev: Event) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+        audio.playUiClick();
+        removeCustomCard(card.id);
+      };
+      removeBtn.addEventListener('click', handleRemove);
+      removeBtn.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') handleRemove(ev);
+      });
+      pill.appendChild(removeBtn);
+    }
+
+    pill.addEventListener('click', () => {
+      audio.playUiClick();
+      void selectShowcaseCard(card.id);
+    });
+
+    modelCardsListEl.appendChild(pill);
+  }
+}
+
+async function loadAndCommitShowcaseCard(
+  card: ShowcaseModelCard,
+  opts: { isInitial?: boolean; commitToCatalog?: boolean } = {}
+): Promise<void> {
+  const seq = ++cardSwitchSeq;
+  loadingCardTitle = card.name;
+  if (opts.isInitial) {
+    isInitialLoading = true;
+  } else {
+    isSwitchingCard = true;
+  }
+  updateStageLoader(0);
+
+  const resolvedSource = resolveCardSource(card.source, import.meta.env.BASE_URL);
+  const maxAniso = renderer.capabilities.getMaxAnisotropy();
+
+  try {
+    const loaded = await TransformingGlbRig.load(resolvedSource, {
+      maxAnisotropy: maxAniso,
+      profile: card.profile ?? 'generic',
+      transformDirection: card.transformDirection ?? 'auto',
+      yawOffsetDeg: card.yawOffsetDeg ?? 0,
+      targetRobotHeight: card.targetRobotHeight ?? 4.2,
+      maxVehicleLength: card.maxVehicleLength ?? 5.05,
+      vehicleLabel: card.vehicleLabel,
+      robotLabel: card.robotLabel,
+      clipPatterns: card.clipPatterns,
+      onProgress: (pct) => {
+        if (seq === cardSwitchSeq) {
+          updateStageLoader(pct);
+        }
+      },
+    });
+
+    // Discard superseded/out-of-order loads cleanly without leaking GPU memory!
+    if (seq !== cardSwitchSeq) {
+      loaded.dispose();
+      return;
+    }
+
+    // Clear Dual-GLB overrides so the chosen showcase card takes the stage immediately
+    if (dualEngine.hasAnyAsset()) {
+      slotUserControlled.car = true;
+      slotUserControlled.robot = true;
+      slotRequestSeq.car++;
+      slotRequestSeq.robot++;
+      dualEngine.setAsset('car', null, scanMode);
+      dualEngine.setAsset('robot', null, scanMode);
+    }
+
+    // Dispose previous rig completely (releases geometries, materials & textures!)
+    if (movieRig) {
+      movieRig.dispose();
+      movieRig = null;
+    }
+
+    if (opts.commitToCatalog && !showcaseCards.some((c) => c.id === card.id)) {
+      showcaseCards.push(card);
+    }
+
+    movieRig = loaded;
+    activeCardId = card.id;
+    currentLivery = 'bumblebee';
+    materials.setLivery('bumblebee');
+    syncLiverySwatchButtons();
+
+    movieRig.setLivery('bumblebee');
+    movieRig.setAccentColor(card.accentHex);
+    movieRig.setScanMode(scanMode);
+    scene.add(movieRig.root);
+
+    battleMask = false;
+    blasterMode = false;
+    isAnimating = false;
+    engineRevFx = 0;
+    transformT = movieRig.capabilities.initialPoseT;
+
+    applyCardBrandingToShowroom(card);
+
+    if (cameraMode === 'cinematic') {
+      userControllingCamera = false;
+    }
+
+    if (opts.isInitial) {
+      isInitialLoading = false;
+    }
+    isSwitchingCard = false;
+
+    renderModelCardsBar();
+    syncHud();
+  } catch (err) {
+    if (seq === cardSwitchSeq) {
+      if (opts.isInitial) {
+        isInitialLoading = false;
+      }
+      isSwitchingCard = false;
+      updateStageLoader();
+    }
+    throw err;
+  }
+}
+
+async function selectShowcaseCard(cardId: string) {
+  const card = showcaseCards.find((c) => c.id === cardId);
+  if (!card) return;
+
+  // Clicking the active card while Dual-GLB is overriding simply clears Dual-GLB and restores this card
+  if (card.id === activeCardId && movieRig && !isSwitchingCard) {
+    if (dualEngine.hasAnyAsset()) {
+      slotUserControlled.car = true;
+      slotUserControlled.robot = true;
+      slotRequestSeq.car++;
+      slotRequestSeq.robot++;
+      dualEngine.setAsset('car', null, scanMode);
+      dualEngine.setAsset('robot', null, scanMode);
+      applyCardBrandingToShowroom(card);
+      renderModelCardsBar();
+      syncHud();
+      showToast(`Đã quay về thẻ ${card.name}`);
+    }
+    return;
+  }
+
+  try {
+    await loadAndCommitShowcaseCard(card);
+    const caps = movieRig?.capabilities;
+    if (caps?.hasTransformAnimation) {
+      showToast(`Đã chuyển sang ${card.name} — bấm Space hoặc kéo thanh trượt để biến hình!`);
+    } else {
+      showToast(`Đã chuyển sang ${card.name} (mô hình trưng bày 3D)`);
+    }
+  } catch (err) {
+    console.error(err);
+    const msg =
+      err instanceof ModelLoadError
+        ? err.message
+        : `Không thể nạp thẻ ${card.name}. Mô hình hiện tại vẫn được giữ nguyên.`;
+    showToast(msg);
+  }
+}
+
+function removeCustomCard(cardId: string) {
+  const idx = showcaseCards.findIndex((c) => c.id === cardId && !c.isBuiltIn);
+  if (idx < 0) return;
+  const [removed] = showcaseCards.splice(idx, 1);
+
+  if (activeCardId === removed.id && showcaseCards.length > 0) {
+    void selectShowcaseCard(showcaseCards[0].id);
+    showToast(`Đã xóa thẻ "${removed.name}" và quay về ${showcaseCards[0].name}`);
+  } else {
+    renderModelCardsBar();
+    showToast(`Đã xóa thẻ "${removed.name}"`);
+  }
+}
+
 // --- UI Sync ---
 function syncDualGlbDrawer() {
   const movieActive = isMovieRigActive();
+  const activeCard = getActiveCard();
   const car = dualEngine.getAsset('car');
   const bot = dualEngine.getAsset('robot');
   const count = (car ? 1 : 0) + (bot ? 1 : 0);
@@ -262,22 +552,38 @@ function syncDualGlbDrawer() {
   if (movieActive && movieRig) {
     slotCounterEl.textContent = '1/1';
     cardCar.classList.add('loaded');
-    nameCar.textContent = `${movieRig.fileName} (Biến hình thật · 86 khớp xương)`;
+    const rigDetail = movieRig.capabilities.hasTransformAnimation
+      ? movieRig.boneCount > 0
+        ? `Biến hình thật · ${movieRig.boneCount} khớp xương`
+        : 'Biến hình thật · Animation .GLB'
+      : movieRig.boneCount > 0
+        ? `Mô hình 3D · ${movieRig.boneCount} khớp xương`
+        : 'Mô hình 3D tĩnh';
+    nameCar.textContent = `${movieRig.fileName} (${rigDetail})`;
     btnRotCar.disabled = false;
     btnClearCar.classList.add('hidden');
 
     cardRobot.classList.add('loaded');
-    nameRobot.textContent = 'Tích hợp sẵn trong 1 file biến hình';
+    nameRobot.textContent = movieRig.capabilities.hasTransformAnimation
+      ? 'Tích hợp sẵn trong 1 file biến hình'
+      : 'Thẻ 1 file .GLB đơn (trưng bày 3D)';
     btnRotRobot.disabled = false;
     btnClearRobot.classList.add('hidden');
 
+    activeCardToolsEl.classList.toggle('hidden', !movieRig.capabilities.hasTransformAnimation);
     rowSingleAnim.classList.add('hidden');
-    modeTagEl.textContent = 'Phim 3D';
+
+    modeTagEl.textContent = movieRig.capabilities.isBumblebeeRemaster
+      ? 'Phim 3D'
+      : movieRig.capabilities.hasTransformAnimation
+        ? 'Biến hình'
+        : 'Trưng bày';
     modeTagEl.classList.add('dual-active');
-    unitNameEl.textContent = 'Bumblebee B-127';
+    unitNameEl.textContent = activeCard.name;
     return;
   }
 
+  activeCardToolsEl.classList.add('hidden');
   slotCounterEl.textContent = `${count}/2`;
   cardCar.classList.toggle('loaded', Boolean(car));
   nameCar.textContent = car
@@ -309,10 +615,10 @@ function syncDualGlbDrawer() {
     modeTagEl.textContent = 'Hybrid GLB';
     modeTagEl.classList.add('dual-active');
     unitNameEl.textContent = 'B-127 Hybrid';
-  } else if (isInitialLoading) {
+  } else if (isInitialLoading || isSwitchingCard) {
     modeTagEl.textContent = 'Đang nạp';
     modeTagEl.classList.remove('dual-active');
-    unitNameEl.textContent = 'Bumblebee B-127';
+    unitNameEl.textContent = loadingCardTitle;
   } else {
     modeTagEl.textContent = 'Chờ .GLB';
     modeTagEl.classList.remove('dual-active');
@@ -326,31 +632,52 @@ function syncHud() {
   sliderFill.style.width = `${pct}%`;
   progressValueEl.textContent = `${pct}%`;
 
+  const canTransform = supportsTransform();
   const isRobotSide = isAnimating ? animTargetT > 0.5 : transformT >= 0.5;
-  btnTransformLabel.textContent = isRobotSide ? 'Thu gọn thành Xe' : 'Biến hình Robot';
-  btnTransform.classList.toggle('to-car', isRobotSide);
+  btnTransformLabel.textContent = !canTransform
+    ? 'Mô hình trưng bày'
+    : isRobotSide
+      ? 'Thu gọn thành Xe'
+      : 'Biến hình Robot';
+  btnTransform.classList.toggle('to-car', canTransform && isRobotSide);
   unitBadge.classList.toggle('robot-active', transformT > 0.5);
 
   const movieActive = isMovieRigActive();
-  const hasModel = hasAnyActiveGlb();
-  btnTransform.disabled = !hasModel;
-  slider.disabled = !hasModel;
+  const activeCard = getActiveCard();
+  btnTransform.disabled = !canTransform;
+  slider.disabled = !canTransform;
+
+  tickStartEl.textContent = movieActive
+    ? activeCard.wallSubtitle
+      ? `Xe ${activeCard.wallSubtitle}`
+      : 'Dạng Xe'
+    : 'Xe Camaro';
+  tickEndEl.textContent = movieActive ? activeCard.shortName : 'Robot';
 
   if (movieActive && movieRig) {
     phaseReadoutEl.textContent = movieRig.getPhaseLabel(transformT);
   } else if (dualEngine.hasAnyAsset()) {
     phaseReadoutEl.textContent = dualEngine.getPhaseLabel(transformT);
-  } else if (isInitialLoading) {
+  } else if (isInitialLoading || isSwitchingCard) {
     phaseReadoutEl.textContent = 'Đang nạp mô hình 3D .GLB...';
   } else {
     phaseReadoutEl.textContent = 'Chọn hoặc kéo thả file .GLB / .GLTF để bắt đầu';
   }
 
-  const supportsMask = movieActive;
+  const canMask = supportsMask();
   const canBlaster = supportsBlaster();
 
-  btnMask.classList.toggle('active', battleMask && supportsMask);
-  btnMask.setAttribute('aria-pressed', String(battleMask && supportsMask));
+  btnMask.disabled = !canMask;
+  btnMask.title = canMask
+    ? 'Đóng/mở mặt nạ chiến đấu (M)'
+    : 'Mô hình hiện tại không có khớp mặt nạ chiến đấu (Bone_mask)';
+  btnMask.classList.toggle('active', battleMask && canMask);
+  btnMask.setAttribute('aria-pressed', String(battleMask && canMask));
+
+  btnBlaster.disabled = !canBlaster;
+  btnBlaster.title = canBlaster
+    ? 'Triển khai hoặc bắn pháo năng lượng (F)'
+    : 'Mô hình hiện tại không có khớp pháo tay (Bone_gun)';
   btnBlaster.classList.toggle('active', blasterMode && canBlaster);
   btnBlaster.setAttribute('aria-pressed', String(blasterMode && canBlaster));
   btnFire.classList.toggle('hidden', !canFireBlasterNow());
@@ -360,12 +687,15 @@ function syncHud() {
 }
 
 function startTransform(toRobot: boolean) {
-  if (!hasAnyActiveGlb()) return;
+  if (!supportsTransform()) return;
   animStartT = transformT;
   animTargetT = toRobot ? 1 : 0;
   animElapsed = 0;
   engineRevFx = 0;
-  currentAnimDuration = Math.max(0.35, Math.abs(animTargetT - animStartT) * ANIM_DURATION);
+  const baseDur = isMovieRigActive()
+    ? (getActiveCard().transformDurationSec ?? ANIM_DURATION)
+    : ANIM_DURATION;
+  currentAnimDuration = Math.max(0.35, Math.abs(animTargetT - animStartT) * baseDur);
   isAnimating = true;
   if (!toRobot) {
     battleMask = false;
@@ -405,7 +735,6 @@ async function assignGlbToSlot(source: GlbSource, slot: ModelSlot, isAutoLoad = 
     return;
   }
 
-  // Auto-load must always yield to user-selected or user-cleared slots (even if auto-load starts later!)
   if (isAutoLoad && slotUserControlled[slot]) {
     return;
   }
@@ -422,7 +751,6 @@ async function assignGlbToSlot(source: GlbSource, slot: ModelSlot, isAutoLoad = 
   try {
     const asset = await loadGlbAsset(source, slot);
 
-    // Discard stale or superseded loads (e.g., newer file selected, slot cleared, or auto-load superseded by user!)
     if (reqId !== slotRequestSeq[slot] || (isAutoLoad && slotUserControlled[slot])) {
       asset.dispose();
       return;
@@ -436,9 +764,9 @@ async function assignGlbToSlot(source: GlbSource, slot: ModelSlot, isAutoLoad = 
       if (cameraMode === 'cinematic') userControllingCamera = false;
       showToast(`Đã nạp ${asset.fileName} — kéo thanh trượt hoặc bấm Space để xem!`);
     }
+    renderModelCardsBar();
     syncHud();
   } catch (err) {
-    // Ignore errors from superseded/cancelled requests
     if (reqId !== slotRequestSeq[slot] || (isAutoLoad && slotUserControlled[slot])) {
       return;
     }
@@ -453,28 +781,15 @@ async function assignGlbToSlot(source: GlbSource, slot: ModelSlot, isAutoLoad = 
   }
 }
 
-// Auto-load authentic single-file animated transforming Bumblebee directly (uses <link rel="preload"> with live progress!)
+// Auto-load default Showcase Catalog card (uses <link rel="preload"> with live progress!)
 async function autoLoadLocalModels() {
   const baseUrl = import.meta.env.BASE_URL;
-  const unifiedModelUrl = `${baseUrl}models/bumblebee_transform.glb`;
   const camaroModelUrl = `${baseUrl}models/camaro.glb`;
   const robotModelUrl = `${baseUrl}models/bumblebee.glb`;
-
-  isInitialLoading = true;
-  updateStageLoader(0);
+  const defaultCard = showcaseCards[0];
 
   try {
-    const maxAniso = renderer.capabilities.getMaxAnisotropy();
-    const loaded = await TransformingGlbRig.load(unifiedModelUrl, maxAniso, (pct) => {
-      updateStageLoader(pct);
-    });
-    movieRig = loaded;
-    movieRig.setLivery(currentLivery);
-    movieRig.setAccentColor(LIVERIES[currentLivery].optic);
-    movieRig.setScanMode(scanMode);
-    scene.add(movieRig.root);
-    isInitialLoading = false;
-    syncHud();
+    await loadAndCommitShowcaseCard(defaultCard, { isInitial: true });
     if (isMovieRigActive()) {
       showToast('Đã nạp Bumblebee biến hình chuẩn phim (1 khung xương 86 khớp cơ khí)!');
     }
@@ -483,7 +798,9 @@ async function autoLoadLocalModels() {
     console.warn('Unified transforming GLB unavailable, checking fallback dual GLBs:', err);
   }
 
-  // Fallback to dual GLBs if unified transforming model is absent (each slot independently yields to user actions)
+  // Fallback to dual GLBs if unified transforming model is absent
+  isInitialLoading = true;
+  updateStageLoader();
   try {
     const [hasCar, hasBot] = await Promise.all([
       slotUserControlled.car ? Promise.resolve(false) : probeModelUrl(camaroModelUrl),
@@ -495,17 +812,216 @@ async function autoLoadLocalModels() {
     await Promise.all(tasks);
   } finally {
     isInitialLoading = false;
+    renderModelCardsBar();
     syncHud();
   }
 }
 
+// --- Add Card Modal Logic ---
+let pendingCardEntries: GlbFileEntry[] = [];
+let modalFaction: FactionId = 'autobot';
+let modalAccent: CardAccentPreset = CARD_ACCENT_PRESETS[0];
+let modalAccentUserPicked = false;
+
+function renderModalAccentSwatches() {
+  addCardAccentGroup.innerHTML = '';
+  for (const preset of CARD_ACCENT_PRESETS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `swatch-btn${preset.id === modalAccent.id ? ' active' : ''}`;
+    btn.style.backgroundColor = preset.swatchHex;
+    btn.title = preset.label;
+    btn.setAttribute('aria-label', preset.label);
+    btn.addEventListener('click', () => {
+      audio.playUiClick();
+      modalAccent = preset;
+      modalAccentUserPicked = true;
+      renderModalAccentSwatches();
+    });
+    addCardAccentGroup.appendChild(btn);
+  }
+}
+
+function setModalFaction(faction: FactionId) {
+  modalFaction = faction;
+  factionButtons.forEach((b) => b.classList.toggle('active', b.dataset.faction === faction));
+  if (!modalAccentUserPicked) {
+    modalAccent =
+      faction === 'decepticon'
+        ? CARD_ACCENT_PRESETS.find((p) => p.id === 'violet') ?? CARD_ACCENT_PRESETS[0]
+        : CARD_ACCENT_PRESETS[0];
+    renderModalAccentSwatches();
+  }
+}
+
+function setModalError(message: string | null) {
+  if (!message) {
+    addCardErrorEl.textContent = '';
+    addCardErrorEl.classList.add('hidden');
+  } else {
+    addCardErrorEl.textContent = message;
+    addCardErrorEl.classList.remove('hidden');
+  }
+}
+
+function resetAddCardForm() {
+  pendingCardEntries = [];
+  inputCardFiles.value = '';
+  addCardFileLabel.textContent = 'Chưa chọn file .glb / .gltf...';
+  addCardFileBox.classList.remove('has-file');
+  inputCardName.value = '';
+  inputCardSubtitle.value = '';
+  selectCardDirection.value = 'auto';
+  modalAccentUserPicked = false;
+  setModalFaction('autobot');
+  setModalError(null);
+  btnSubmitAddCard.disabled = false;
+  btnSubmitAddCard.textContent = 'Thêm & Hiển thị';
+}
+
+function openAddCardModal() {
+  setDrawerOpen(false);
+  resetAddCardForm();
+  addCardModal.classList.remove('hidden');
+}
+
+function closeAddCardModal() {
+  addCardModal.classList.add('hidden');
+  setModalError(null);
+}
+
+renderModalAccentSwatches();
+
+btnAddCard.addEventListener('click', () => {
+  audio.playUiClick();
+  openAddCardModal();
+});
+
+btnCloseAddModal.addEventListener('click', () => {
+  audio.playUiClick();
+  closeAddCardModal();
+});
+
+btnCancelAddCard.addEventListener('click', () => {
+  audio.playUiClick();
+  closeAddCardModal();
+});
+
+addCardModal.addEventListener('click', (e) => {
+  if (e.target === addCardModal) {
+    closeAddCardModal();
+  }
+});
+
+factionButtons.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    audio.playUiClick();
+    setModalFaction((btn.dataset.faction as FactionId) || 'autobot');
+  });
+});
+
+inputCardFiles.addEventListener('change', () => {
+  const entries: GlbFileEntry[] = Array.from(inputCardFiles.files ?? []).map((file) => ({
+    file,
+    relativePath: file.webkitRelativePath || file.name,
+  }));
+  pendingCardEntries = entries;
+  setModalError(null);
+
+  const modelEntries = entries.filter((e) => /\.(glb|gltf)$/i.test(e.file.name));
+  if (modelEntries.length === 0) {
+    addCardFileBox.classList.remove('has-file');
+    addCardFileLabel.textContent = 'Chưa chọn file .glb / .gltf...';
+    if (entries.length > 0) {
+      setModalError('Vui lòng chọn ít nhất 1 file định dạng .glb hoặc .gltf.');
+    }
+    return;
+  }
+
+  const mainEntry = modelEntries[modelEntries.length - 1];
+  const companionCount = entries.length - 1;
+  addCardFileBox.classList.add('has-file');
+  addCardFileLabel.textContent =
+    companionCount > 0
+      ? `${mainEntry.file.name} (+${companionCount} file đi kèm)`
+      : mainEntry.file.name;
+
+  if (!inputCardName.value.trim()) {
+    const cleanStem = mainEntry.file.name
+      .replace(/\.(glb|gltf)$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleanStem) {
+      inputCardName.value = cleanStem
+        .split(' ')
+        .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+        .join(' ')
+        .slice(0, 28);
+    }
+  }
+});
+
+formAddCard.addEventListener('submit', (e) => {
+  e.preventDefault();
+  setModalError(null);
+
+  const modelEntries = pendingCardEntries.filter((entry) => /\.(glb|gltf)$/i.test(entry.file.name));
+  if (modelEntries.length === 0) {
+    setModalError('Vui lòng chọn file .glb hoặc .gltf trước khi thêm thẻ.');
+    return;
+  }
+
+  const mainEntry = modelEntries[modelEntries.length - 1];
+  const source = makeGlbSourceFromEntries(mainEntry, pendingCardEntries);
+  const newCard = createCustomModelCard({
+    name: inputCardName.value,
+    subtitle: inputCardSubtitle.value,
+    faction: modalFaction,
+    swatchHex: modalAccent.swatchHex,
+    accentHex: modalAccent.accentHex,
+    transformDirection: (selectCardDirection.value as TransformDirection) || 'auto',
+    source,
+    fileName: mainEntry.file.name,
+  });
+
+  btnSubmitAddCard.disabled = true;
+  btnSubmitAddCard.textContent = 'Đang nạp 3D...';
+
+  void (async () => {
+    try {
+      await loadAndCommitShowcaseCard(newCard, { commitToCatalog: true });
+      closeAddCardModal();
+      const caps = movieRig?.capabilities;
+      showToast(
+        caps?.hasTransformAnimation
+          ? `Đã thêm thẻ "${newCard.name}" (có animation biến hình) vào Showroom!`
+          : `Đã thêm thẻ "${newCard.name}" vào Showroom!`
+      );
+    } catch (err) {
+      console.error(err);
+      const msg =
+        err instanceof ModelLoadError
+          ? err.message
+          : `Không thể nạp file ${mainEntry.file.name}. Vui lòng kiểm tra định dạng .glb/.gltf hợp lệ.`;
+      setModalError(msg);
+      showToast(msg);
+    } finally {
+      btnSubmitAddCard.disabled = false;
+      btnSubmitAddCard.textContent = 'Thêm & Hiển thị';
+    }
+  })();
+});
+
 // --- Event Listeners ---
 btnTransform.addEventListener('click', () => {
+  if (!supportsTransform()) return;
   const goRobot = isAnimating ? animTargetT < 0.5 : transformT < 0.5;
   startTransform(goRobot);
 });
 
 slider.addEventListener('input', () => {
+  if (!supportsTransform()) return;
   isAnimating = false;
   transformT = Number(slider.value) / 1000;
   audio.playScrubTick(transformT);
@@ -525,6 +1041,17 @@ btnCloseDrawer.addEventListener('click', () => {
 btnLoaderOpenGlb.addEventListener('click', () => {
   audio.playUiClick();
   setDrawerOpen(true);
+});
+
+btnFlipTransform.addEventListener('click', () => {
+  if (!isMovieRigActive() || !movieRig || !movieRig.capabilities.hasTransformAnimation) return;
+  audio.playUiClick();
+  movieRig.setReverseTransform(!movieRig.isTransformReversed());
+  showToast(
+    movieRig.isTransformReversed()
+      ? 'Đã đảo chiều animation: Robot (0s) → Xe'
+      : 'Đã đảo chiều animation: Xe (0s) → Robot'
+  );
 });
 
 function makeGlbSourceFromEntries(
@@ -591,8 +1118,12 @@ btnClearCar.addEventListener('click', () => {
   slotUserControlled.car = true;
   slotRequestSeq.car++;
   dualEngine.setAsset('car', null, scanMode);
+  if (isMovieRigActive()) {
+    applyCardBrandingToShowroom(getActiveCard());
+  }
+  renderModelCardsBar();
   syncHud();
-  showToast(isMovieRigActive() ? 'Đã quay về Bumblebee biến hình chuẩn phim' : 'Đã gỡ file Xe .GLB');
+  showToast(isMovieRigActive() ? `Đã quay về thẻ ${getActiveCard().name}` : 'Đã gỡ file Xe .GLB');
 });
 
 btnClearRobot.addEventListener('click', () => {
@@ -600,8 +1131,12 @@ btnClearRobot.addEventListener('click', () => {
   slotUserControlled.robot = true;
   slotRequestSeq.robot++;
   dualEngine.setAsset('robot', null, scanMode);
+  if (isMovieRigActive()) {
+    applyCardBrandingToShowroom(getActiveCard());
+  }
+  renderModelCardsBar();
   syncHud();
-  showToast(isMovieRigActive() ? 'Đã quay về Bumblebee biến hình chuẩn phim' : 'Đã gỡ file Robot .GLB');
+  showToast(isMovieRigActive() ? `Đã quay về thẻ ${getActiveCard().name}` : 'Đã gỡ file Robot .GLB');
 });
 
 chkKinetic.addEventListener('change', () => {
@@ -620,12 +1155,12 @@ sliderExposure.addEventListener('input', () => {
 });
 
 btnMask.addEventListener('click', () => {
-  if (!isMovieRigActive()) {
-    showToast('Mặt nạ chiến đấu hỗ trợ cho Bumblebee chuẩn phim mặc định');
+  if (!supportsMask()) {
+    showToast('Mặt nạ chiến đấu chỉ khả dụng với mô hình có khớp mặt nạ (Bone_mask)');
     return;
   }
   battleMask = !battleMask;
-  if (battleMask && transformT < 0.9) {
+  if (battleMask && transformT < 0.9 && supportsTransform()) {
     startTransform(true);
     showToast('Đang biến hình và đóng mặt nạ chiến đấu');
   } else {
@@ -636,9 +1171,9 @@ btnMask.addEventListener('click', () => {
 
 function triggerBlasterShot() {
   let origin: THREE.Vector3;
-  if (isMovieRigActive() && movieRig) {
+  if (isMovieRigActive() && movieRig && movieRig.capabilities.hasBlaster) {
     origin = movieRig.fireBlaster();
-  } else if (dualEngine.hasRiggedRobotBones()) {
+  } else if (!isMovieRigActive() && dualEngine.hasRiggedRobotBones()) {
     origin = dualEngine.fireBlaster();
   } else {
     return;
@@ -651,11 +1186,11 @@ function triggerBlasterShot() {
 
 btnBlaster.addEventListener('click', () => {
   if (!supportsBlaster()) {
-    showToast('Pháo năng lượng cần mô hình Robot có khung xương');
+    showToast('Pháo năng lượng cần mô hình Robot có khớp pháo tay');
     return;
   }
   blasterMode = !blasterMode;
-  if (blasterMode && transformT < 0.9) {
+  if (blasterMode && transformT < 0.9 && supportsTransform()) {
     startTransform(true);
     showToast('Biến hình Robot & triển khai Pháo tay Stinger Plasma!');
   } else {
@@ -742,7 +1277,6 @@ async function readWebkitEntryTree(entry: FileSystemEntry): Promise<GlbFileEntry
 
 async function collectDroppedFiles(dt: DataTransfer | null): Promise<GlbFileEntry[]> {
   if (!dt) return [];
-  // Snapshot synchronously before any await (browsers clear DataTransfer after drop handler returns!)
   const fallbackFiles: GlbFileEntry[] = Array.from(dt.files ?? []).map((file) => ({
     file,
     relativePath: file.webkitRelativePath || file.name,
@@ -798,17 +1332,31 @@ window.addEventListener('drop', (e) => {
 
 // Keyboard Shortcuts
 window.addEventListener('keydown', (e) => {
-  if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return;
+  if (!addCardModal.classList.contains('hidden')) {
+    if (e.key === 'Escape') {
+      closeAddCardModal();
+    }
+    return;
+  }
+  if (
+    (e.target instanceof HTMLInputElement && e.target.type !== 'range') ||
+    e.target instanceof HTMLTextAreaElement ||
+    e.target instanceof HTMLSelectElement
+  ) {
+    return;
+  }
+
   if (e.code === 'Space') {
+    if (!supportsTransform()) return;
     e.preventDefault();
     const goRobot = isAnimating ? animTargetT < 0.5 : transformT < 0.5;
     startTransform(goRobot);
   } else if (e.key === 'm' || e.key === 'M') {
-    btnMask.click();
+    if (supportsMask()) btnMask.click();
   } else if (e.key === 'f' || e.key === 'F') {
     if (canFireBlasterNow()) {
       triggerBlasterShot();
-    } else {
+    } else if (supportsBlaster()) {
       btnBlaster.click();
     }
   } else if (e.key === 'x' || e.key === 'X') {
@@ -837,7 +1385,6 @@ const desiredCamPos = new THREE.Vector3();
 const desiredTarget = new THREE.Vector3();
 
 function mechanicalTransformEase(x: number): number {
-  // Weighted mechanical curve: smooth start/stop without rushing through the dramatic 20%–80% folding middle!
   const cubic = x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
   return x * 0.58 + cubic * 0.42;
 }
@@ -854,7 +1401,6 @@ function animate() {
     if (u >= 1) {
       transformT = animTargetT;
       isAnimating = false;
-      // The exact instant Robot -> Car completes, unleash the real Chevrolet Camaro V8 exhaust roar + chassis rumble!
       if (animTargetT === 0 && animStartT > 0.25) {
         audio.playCamaroEngineRoar();
         engineRevFx = 2.6;
@@ -889,7 +1435,6 @@ function animate() {
         hangar.triggerImpactFlash(0.65);
       },
     });
-    // Subtle authentic V8 torque-rock chassis rumble right as the Camaro engine roars to life!
     if (engineRevFx > 0) {
       engineRevFx = Math.max(0, engineRevFx - dt);
       const revEnv = Math.sin(Math.min(1, engineRevFx / 2.6) * Math.PI);
@@ -918,22 +1463,26 @@ function animate() {
     });
   }
 
-  hangar.update(dt, elapsed, transformT, materials.getCurrentLivery().optic);
+  const activeAccentHex =
+    movieActive && currentLivery === 'bumblebee'
+      ? getActiveCard().accentHex
+      : materials.getCurrentLivery().optic;
+  hangar.update(dt, elapsed, transformT, activeAccentHex);
 
   if (!userControllingCamera && cameraMode !== 'free') {
     const pf = getPortraitFactor();
     if (cameraMode === 'cinematic') {
       const midArc = Math.sin(transformT * Math.PI);
       const idleOrbit = Math.sin(elapsed * 0.22) * (0.34 * (1 - pf * 0.45));
-      const combatZoom = blasterMode && transformT > 0.88 ? 1 : 0;
+      const combatZoom = blasterMode && transformT > 0.88 && supportsBlaster() ? 1 : 0;
 
-      // Flagship Showroom hero framing:
-      // 0% Camaro matches exact 3/4 front-right showcase shot (chandelier + arch + wall logo + full reflected bronze podium above dock!)
-      // 100% Robot glides smoothly into heroic front-right combat frame with retracted chandelier overhead!
       const portraitPullback = 1 + pf * THREE.MathUtils.lerp(0.36, 0.28, transformT);
-      const baseX = THREE.MathUtils.lerp(-4.35, 2.25, transformT) - midArc * 0.4 - combatZoom * 0.42 + idleOrbit;
-      const baseY = THREE.MathUtils.lerp(1.72, 2.02, transformT) + midArc * 0.16 - combatZoom * 0.16;
-      const baseZ = THREE.MathUtils.lerp(7.45, 9.25, transformT) + midArc * 0.45 - combatZoom * 0.6;
+      const baseX =
+        THREE.MathUtils.lerp(-4.35, 2.25, transformT) - midArc * 0.4 - combatZoom * 0.42 + idleOrbit;
+      const baseY =
+        THREE.MathUtils.lerp(1.72, 2.02, transformT) + midArc * 0.16 - combatZoom * 0.16;
+      const baseZ =
+        THREE.MathUtils.lerp(7.45, 9.25, transformT) + midArc * 0.45 - combatZoom * 0.6;
 
       desiredCamPos.set(
         baseX * portraitPullback,
@@ -942,18 +1491,26 @@ function animate() {
       );
       desiredTarget.set(
         combatZoom * 0.12,
-        THREE.MathUtils.lerp(1.26, 1.56, transformT) + combatZoom * 0.06 - pf * THREE.MathUtils.lerp(0.14, 0.18, transformT),
+        THREE.MathUtils.lerp(1.26, 1.56, transformT) +
+          combatZoom * 0.06 -
+          pf * THREE.MathUtils.lerp(0.14, 0.18, transformT),
         THREE.MathUtils.lerp(-0.1, 0.12, transformT)
       );
     } else if (cameraMode === 'closeup') {
       const sway = Math.sin(elapsed * 0.4) * 0.18;
       const closePullback = 1 + pf * 0.55;
+      const botHeadY =
+        movieActive && movieRig && !movieRig.capabilities.isBumblebeeRemaster
+          ? movieRig.calibratedRobotHeight * 0.86
+          : 3.22;
+      const botCloseZ =
+        movieActive && movieRig && !movieRig.capabilities.isBumblebeeRemaster ? 3.15 : 2.45;
       desiredCamPos.set(
         (THREE.MathUtils.lerp(2.55, 0.88, transformT) + sway) * closePullback,
-        THREE.MathUtils.lerp(1.05, 3.24, transformT) + pf * 0.12,
-        THREE.MathUtils.lerp(3.4, 2.45, transformT) * closePullback
+        THREE.MathUtils.lerp(1.05, botHeadY + 0.04, transformT) + pf * 0.12,
+        THREE.MathUtils.lerp(3.4, botCloseZ, transformT) * closePullback
       );
-      desiredTarget.set(0, THREE.MathUtils.lerp(0.68, 3.2, transformT) - pf * 0.14, 0.16);
+      desiredTarget.set(0, THREE.MathUtils.lerp(0.68, botHeadY, transformT) - pf * 0.14, 0.16);
     }
 
     const lerpRate = Math.min(1, dt * 3.4);
@@ -971,6 +1528,7 @@ function animate() {
   composer.render();
 }
 
+renderModelCardsBar();
 syncHud();
 void autoLoadLocalModels();
 animate();

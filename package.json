@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "optimize-glb": "node scripts/optimize-glb.mjs"
   },
   "dependencies": {
     "three": "^0.172.0"

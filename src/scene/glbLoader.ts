@@ -102,7 +102,7 @@ function hashSeed(str: string, idx: number): number {
   return ((h >>> 0) % 10000) / 10000;
 }
 
-function stripBakedFloorPlanes(root: THREE.Object3D): number {
+export function stripBakedFloorPlanes(root: THREE.Object3D): number {
   root.updateMatrixWorld(true);
   const meshStats: { mesh: THREE.Mesh; dx: number; dy: number; dz: number; maxXZ: number }[] = [];
 
@@ -271,9 +271,36 @@ function isEffectivelyVisible(obj: THREE.Object3D, stopAt: THREE.Object3D): bool
   return true;
 }
 
-function disposeObjectTree(root: THREE.Object3D): void {
+const TEXTURE_SLOTS = [
+  'map',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'aoMap',
+  'emissiveMap',
+  'alphaMap',
+  'bumpMap',
+  'displacementMap',
+  'lightMap',
+  'clearcoatMap',
+  'clearcoatNormalMap',
+  'clearcoatRoughnessMap',
+  'sheenColorMap',
+  'sheenRoughnessMap',
+  'specularMap',
+  'specularColorMap',
+  'specularIntensityMap',
+  'transmissionMap',
+  'thicknessMap',
+  'iridescenceMap',
+  'iridescenceThicknessMap',
+] as const;
+
+export function disposeObjectTree(root: THREE.Object3D): void {
   const disposedGeos = new Set<THREE.BufferGeometry>();
   const disposedMats = new Set<THREE.Material>();
+  const disposedTex = new Set<THREE.Texture>();
+
   root.traverse((obj) => {
     if (!(obj as THREE.Mesh).isMesh) return;
     const mesh = obj as THREE.Mesh;
@@ -283,17 +310,24 @@ function disposeObjectTree(root: THREE.Object3D): void {
     }
     const mList = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     for (const m of mList) {
-      if (m && !disposedMats.has(m)) {
-        disposedMats.add(m);
-        m.dispose();
+      if (!m || disposedMats.has(m)) continue;
+      disposedMats.add(m);
+      const record = m as unknown as Record<string, unknown>;
+      for (const slot of TEXTURE_SLOTS) {
+        const tex = record[slot];
+        if (tex instanceof THREE.Texture && !disposedTex.has(tex)) {
+          disposedTex.add(tex);
+          tex.dispose();
+        }
       }
+      m.dispose();
     }
   });
 }
 
-function validateRenderableScene(
+export function validateRenderableScene(
   rawScene: THREE.Object3D | null | undefined,
-  slot: ModelSlot,
+  slot: ModelSlot | 'any',
   fileName: string
 ): { box: THREE.Box3; size: THREE.Vector3 } {
   if (!rawScene) {
@@ -342,7 +376,7 @@ function validateRenderableScene(
   const size = new THREE.Vector3();
   box.getSize(size);
   const maxDim = Math.max(size.x, size.y, size.z);
-  const axisDim = slot === 'car' ? Math.max(size.x, size.z) : size.y;
+  const axisDim = slot === 'car' ? Math.max(size.x, size.z) : slot === 'robot' ? size.y : maxDim;
   if (!isFiniteVec3(size) || maxDim <= 1e-5 || axisDim <= 1e-5) {
     throw new ModelLoadError(
       `Mô hình ${fileName} có kích thước không hợp lệ (${size.x.toFixed(4)} × ${size.y.toFixed(4)} × ${size.z.toFixed(4)}).`
@@ -355,17 +389,25 @@ function validateRenderableScene(
 async function loadGltfWithExternalCheck(
   mainFile: File,
   mainPath: string,
-  companionFiles: GlbFileEntry[]
+  companionFiles: GlbFileEntry[],
+  onProgress?: (percent: number) => void
 ): Promise<Awaited<ReturnType<GLTFLoader['loadAsync']>>> {
   const fileName = mainFile.name;
   const createdUrls: string[] = [];
+  const handleProgress = (ev: ProgressEvent<EventTarget>) => {
+    if (ev.lengthComputable && ev.total > 0) {
+      onProgress?.(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+    }
+  };
 
   try {
     const mainUrl = URL.createObjectURL(mainFile);
     createdUrls.push(mainUrl);
 
     if (!/\.gltf$/i.test(fileName)) {
-      return await loader.loadAsync(mainUrl);
+      const res = await loader.loadAsync(mainUrl, handleProgress);
+      onProgress?.(100);
+      return res;
     }
 
     let parsed: {
@@ -392,7 +434,9 @@ async function loadGltfWithExternalCheck(
 
     // Self-contained .gltf (no external .bin or texture image references) -> existing loader path!
     if (externalUris.length === 0) {
-      return await loader.loadAsync(mainUrl);
+      const res = await loader.loadAsync(mainUrl, handleProgress);
+      onProgress?.(100);
+      return res;
     }
 
     // Build lookup tables for companion files (.bin + textures)
@@ -489,12 +533,49 @@ async function loadGltfWithExternalCheck(
     const bundleLoader = new GLTFLoader(manager);
     bundleLoader.setDRACOLoader(draco);
     bundleLoader.setMeshoptDecoder(MeshoptDecoder);
-    return await bundleLoader.loadAsync(mainUrl);
+    const res = await bundleLoader.loadAsync(mainUrl, handleProgress);
+    onProgress?.(100);
+    return res;
   } finally {
     for (const u of createdUrls) {
       URL.revokeObjectURL(u);
     }
   }
+}
+
+export async function loadRawGltfSource(
+  source: GlbSource,
+  onProgress?: (percent: number) => void
+): Promise<{ fileName: string; gltf: Awaited<ReturnType<GLTFLoader['loadAsync']>> }> {
+  const isUrl = typeof source === 'string';
+  const fileName = isUrl
+    ? source.split('/').pop()?.split(/[?#]/)[0] || 'model.glb'
+    : isBundleSource(source)
+      ? source.mainFile.name
+      : source.name;
+
+  const gltf = isUrl
+    ? await loader.loadAsync(source, (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress?.(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      })
+    : isBundleSource(source)
+      ? await loadGltfWithExternalCheck(
+          source.mainFile,
+          source.mainPath || source.mainFile.webkitRelativePath || source.mainFile.name,
+          source.companionFiles ?? [],
+          onProgress
+        )
+      : await loadGltfWithExternalCheck(
+          source,
+          source.webkitRelativePath || source.name,
+          [],
+          onProgress
+        );
+
+  onProgress?.(100);
+  return { fileName, gltf };
 }
 
 export async function loadGlbAsset(

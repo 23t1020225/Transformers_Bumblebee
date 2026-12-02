@@ -59,13 +59,147 @@ body {
   display: none !important;
 }
 
-/* --- Top-Left Unit Badge --- */
+/* --- Top-Left Unit Badge & Model Card Strip --- */
 .hud-top-left {
   position: fixed;
   top: 20px;
   left: 22px;
   z-index: 10;
   pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: min(560px, calc(100vw - 440px));
+}
+
+.model-cards-bar {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+
+.model-cards-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.model-cards-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.model-card-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--steel-border);
+  background: var(--steel-panel);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--text-muted);
+  font-family: var(--font-ui);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  transition: color 0.18s ease, border-color 0.18s ease, background-color 0.18s ease, transform 0.14s ease;
+}
+
+.model-card-pill:hover {
+  color: var(--text-primary);
+  border-color: var(--steel-border-hover);
+  transform: translateY(-1px);
+}
+
+.model-card-pill.active {
+  color: var(--text-primary);
+  background: rgba(14, 20, 30, 0.94);
+  border-color: var(--card-accent, var(--armor-gold));
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 8px 22px rgba(0, 0, 0, 0.42);
+}
+
+.model-card-pill .card-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--card-accent, var(--armor-gold));
+  box-shadow: 0 0 8px var(--card-accent, var(--armor-gold));
+  flex-shrink: 0;
+}
+
+.model-card-pill .card-faction-tag {
+  font-family: var(--font-display);
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(242, 245, 249, 0.78);
+}
+
+.model-card-pill.decepticon .card-faction-tag {
+  background: rgba(155, 107, 255, 0.22);
+  color: #d6c2ff;
+}
+
+.model-card-pill .card-remove-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 2px;
+  margin-right: -3px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+
+.model-card-pill .card-remove-btn:hover {
+  background: rgba(255, 92, 92, 0.28);
+  color: #ffb4b4;
+}
+
+.add-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px dashed rgba(244, 180, 0, 0.58);
+  background: rgba(14, 20, 30, 0.8);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #ffe38f;
+  font-family: var(--font-ui);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.26);
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.14s ease;
+}
+
+.add-card-btn:hover {
+  background: rgba(244, 180, 0, 0.2);
+  border-color: rgba(244, 180, 0, 0.9);
+  transform: translateY(-1px);
 }
 
 .unit-badge {
@@ -719,6 +853,18 @@ body {
   border-color: var(--steel-border-hover);
 }
 
+.action-pill:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+  pointer-events: auto;
+  filter: saturate(0.25);
+}
+
+.action-pill:disabled:hover {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--steel-border);
+}
+
 .action-pill.active {
   background: rgba(56, 217, 255, 0.18);
   border-color: rgba(56, 217, 255, 0.65);
@@ -898,7 +1044,7 @@ body {
   top: 76px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 30;
+  z-index: 50;
   background: var(--steel-panel-strong);
   border: 1px solid rgba(56, 217, 255, 0.45);
   color: var(--text-primary);
@@ -906,6 +1052,223 @@ body {
   border-radius: 9px;
   font-size: 0.82rem;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+}
+
+/* Active Card Quick Tools inside Drawer */
+.active-card-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(56, 217, 255, 0.08);
+  border: 1px solid rgba(56, 217, 255, 0.25);
+}
+
+.active-card-tools-label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* Add Character Card Modal (display:none when .hidden -> zero 360° orbit interference!) */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  background: rgba(7, 10, 16, 0.68);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.modal-card {
+  width: min(440px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  background: var(--steel-panel-strong);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 16px;
+  padding: 18px 18px 16px;
+  box-shadow: 0 26px 64px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.modal-field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.modal-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.modal-input,
+.modal-select {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--steel-border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 0.82rem;
+}
+
+.modal-select option {
+  background: #101622;
+  color: #f2f5f9;
+}
+
+.modal-input:focus,
+.modal-select:focus {
+  outline: none;
+  border-color: var(--optic-cyan);
+  background: rgba(56, 217, 255, 0.06);
+}
+
+.file-picker-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed rgba(244, 180, 0, 0.52);
+  background: rgba(244, 180, 0, 0.07);
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.file-picker-box:hover {
+  background: rgba(244, 180, 0, 0.14);
+  border-color: rgba(244, 180, 0, 0.85);
+}
+
+.file-picker-box.has-file {
+  border-style: solid;
+  border-color: rgba(56, 217, 255, 0.55);
+  background: rgba(56, 217, 255, 0.09);
+}
+
+.file-picker-text {
+  font-size: 0.78rem;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-picker-badge {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: rgba(244, 180, 0, 0.22);
+  color: #ffe38f;
+}
+
+.faction-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.faction-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--steel-border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  font-family: var(--font-display);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
+}
+
+.faction-btn.active[data-faction='autobot'] {
+  color: #ffe38f;
+  background: rgba(244, 180, 0, 0.16);
+  border-color: rgba(244, 180, 0, 0.7);
+}
+
+.faction-btn.active[data-faction='decepticon'] {
+  color: #decbff;
+  background: rgba(155, 107, 255, 0.2);
+  border-color: rgba(155, 107, 255, 0.76);
+}
+
+.modal-swatches {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 0;
+}
+
+.modal-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 86, 86, 0.14);
+  border: 1px solid rgba(255, 110, 110, 0.42);
+  color: #ffb4b4;
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+.modal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.modal-submit-btn {
+  padding: 9px 16px;
+  border-radius: 9px;
+  border: 1px solid rgba(56, 217, 255, 0.72);
+  background: linear-gradient(135deg, rgba(56, 217, 255, 0.26), rgba(56, 217, 255, 0.1));
+  color: var(--text-primary);
+  font-family: var(--font-display);
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.modal-submit-btn:hover {
+  background: linear-gradient(135deg, rgba(56, 217, 255, 0.36), rgba(56, 217, 255, 0.16));
+}
+
+.modal-submit-btn:disabled {
+  opacity: 0.45;
+  cursor: wait;
 }
 
 /* Focus visibility */
@@ -944,6 +1307,15 @@ label.util-btn:focus-within {
     top: calc(10px + env(safe-area-inset-top, 0px));
     left: 10px;
     right: 10px;
+    max-width: none;
+  }
+
+  .model-cards-bar {
+    position: fixed;
+    top: calc(112px + env(safe-area-inset-top, 0px));
+    left: 10px;
+    right: 10px;
+    z-index: 10;
   }
 
   .unit-badge {
@@ -1001,21 +1373,25 @@ label.util-btn:focus-within {
   }
 
   .glb-drawer {
-    top: calc(112px + env(safe-area-inset-top, 0px));
+    top: calc(152px + env(safe-area-inset-top, 0px));
     left: 10px;
     right: 10px;
     width: auto;
-    max-height: calc(100dvh - 128px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    max-height: calc(100dvh - 168px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
     z-index: 35;
   }
 
   .toast {
-    top: calc(114px + env(safe-area-inset-top, 0px));
+    top: calc(154px + env(safe-area-inset-top, 0px));
     max-width: calc(100vw - 24px);
     width: max-content;
     text-align: center;
     font-size: 0.76rem;
     padding: 8px 13px;
+  }
+
+  .modal-field-row {
+    grid-template-columns: 1fr;
   }
 
   .hud-bottom {

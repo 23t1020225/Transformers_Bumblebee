@@ -16,7 +16,7 @@
     <div id="app">
       <canvas id="scene-canvas" aria-label="Sân khấu 3D xe biến hình robot"></canvas>
 
-      <!-- Top-left unit & transformation phase status -->
+      <!-- Top-left unit, transformation phase status & character card strip -->
       <header class="hud-top-left">
         <div class="unit-badge">
           <div class="unit-title-row">
@@ -26,6 +26,18 @@
           </div>
           <p class="phase-readout" id="phase-readout">Đang nạp mô hình 3D .GLB...</p>
         </div>
+
+        <nav class="model-cards-bar" aria-label="Danh sách thẻ mô hình 3D">
+          <div class="model-cards-list" id="model-cards-list"></div>
+          <button
+            id="btn-add-card"
+            class="add-card-btn"
+            type="button"
+            title="Thêm thẻ mô hình .GLB / .GLTF mới vào Showroom"
+          >
+            + Thêm thẻ
+          </button>
+        </nav>
       </header>
 
       <!-- Top-right utility strip -->
@@ -104,6 +116,21 @@
           </div>
         </div>
 
+        <!-- Quick Fine-Tuning for Active Single-File Card -->
+        <div class="active-card-tools hidden" id="active-card-tools">
+          <span class="active-card-tools-label">Chỉnh nhanh thẻ đang chọn</span>
+          <div class="slot-actions">
+            <button
+              id="btn-flip-transform"
+              class="slot-btn"
+              type="button"
+              title="Đảo chiều animation biến hình (Xe ↔ Robot) nếu model .GLB phát ngược"
+            >
+              Đảo chiều biến hình
+            </button>
+          </div>
+        </div>
+
         <!-- Studio Fine-Tuning Controls for Downloaded GLB Assets -->
         <div class="drawer-options">
           <label class="toggle-row">
@@ -154,10 +181,10 @@
               />
             </div>
             <div class="scrubber-ticks" aria-hidden="true">
-              <span>Xe Camaro</span>
+              <span id="tick-start">Xe Camaro</span>
               <span>Tách khớp thân</span>
               <span>Gập khung & đứng</span>
-              <span>Robot</span>
+              <span id="tick-end">Robot</span>
             </div>
           </div>
 
@@ -221,6 +248,105 @@
         <div class="drop-card">
           <p class="drop-title">Thả file .GLB / .GLTF vào sân khấu 3D</p>
           <p class="drop-sub">Tự nhận diện tên file Xe (camaro/car) hoặc Robot (bumblebee/robot), căn sàn và gắn hiệu ứng biến hình</p>
+        </div>
+      </div>
+
+      <!-- Add New Character / GLB Model Card Modal -->
+      <div
+        id="add-card-modal"
+        class="modal-backdrop hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-card-modal-title"
+      >
+        <div class="modal-card">
+          <div class="drawer-head">
+            <div>
+              <h2 class="drawer-title" id="add-card-modal-title">Thêm Thẻ Mô Hình 3D Mới</h2>
+              <p class="drawer-sub">
+                Hỗ trợ file <code>.glb</code> biến hình hoặc tĩnh (hoặc chọn kèm <code>.gltf</code> + <code>.bin</code> + texture)
+              </p>
+            </div>
+            <button id="btn-close-add-modal" class="icon-close" type="button" aria-label="Đóng hộp thoại">✕</button>
+          </div>
+
+          <form id="form-add-card" class="modal-form" novalidate>
+            <div class="modal-field">
+              <span class="modal-label">File mô hình 3D (.glb / .gltf)</span>
+              <label class="file-picker-box" id="add-card-file-box">
+                <input
+                  id="input-card-files"
+                  type="file"
+                  accept=".glb,.gltf,.bin,image/*,.ktx2,.webp,.png,.jpg,.jpeg"
+                  multiple
+                  hidden
+                />
+                <span class="file-picker-text" id="add-card-file-label">Chưa chọn file .glb / .gltf...</span>
+                <span class="file-picker-badge">Chọn file</span>
+              </label>
+            </div>
+
+            <div class="modal-field-row">
+              <label class="modal-field">
+                <span class="modal-label">Tên nhân vật / Thẻ</span>
+                <input
+                  id="input-card-name"
+                  class="modal-input"
+                  type="text"
+                  maxlength="28"
+                  placeholder="VD: Optimus Prime"
+                />
+              </label>
+
+              <label class="modal-field">
+                <span class="modal-label">Dòng xe / Phụ đề tường</span>
+                <input
+                  id="input-card-subtitle"
+                  class="modal-input"
+                  type="text"
+                  maxlength="24"
+                  placeholder="VD: PETERBILT 379"
+                />
+              </label>
+            </div>
+
+            <div class="modal-field">
+              <span class="modal-label">Phe biểu tượng 3D trên tường Showroom</span>
+              <div class="faction-toggle" id="faction-group" role="group" aria-label="Chọn phe">
+                <button class="faction-btn active" data-faction="autobot" type="button">
+                  Autobot (Vàng)
+                </button>
+                <button class="faction-btn" data-faction="decepticon" type="button">
+                  Decepticon (Tím)
+                </button>
+              </div>
+            </div>
+
+            <div class="modal-field-row">
+              <div class="modal-field">
+                <span class="modal-label">Màu điểm nhấn thẻ</span>
+                <div class="modal-swatches" id="add-card-accent-group" role="group" aria-label="Màu thẻ"></div>
+              </div>
+
+              <label class="modal-field">
+                <span class="modal-label">Chiều animation biến hình</span>
+                <select id="select-card-direction" class="modal-select">
+                  <option value="auto" selected>Tự nhận diện (Khuyên dùng)</option>
+                  <option value="car-to-bot">Xe (0%) → Robot (100%)</option>
+                  <option value="bot-to-car">Robot (0%) → Xe (100%)</option>
+                </select>
+              </label>
+            </div>
+
+            <p id="add-card-error" class="modal-error hidden" role="alert"></p>
+
+            <div class="modal-actions">
+              <button id="btn-cancel-add-card" class="slot-btn" type="button">Hủy</button>
+              <button id="btn-submit-add-card" class="modal-submit-btn" type="submit">
+                Thêm & Hiển thị
+              </button>
+            </div>
+          </form>
         </div>
       </div>
 
